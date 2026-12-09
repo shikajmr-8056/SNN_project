@@ -1,224 +1,182 @@
-# 🎧 Neuromorphic Acoustic Detection and Sound Localization System
+# Neuromorphic Acoustic Detection System
 
-## Project Overview
-
-This ECE mini-project implements a **Spiking Neural Network (SNN)** system for real-time acoustic event detection and sound source localization. The system uses neuromorphic computing principles to efficiently detect and classify sounds (alarms, sirens, machinery, impacts) while estimating their spatial direction.
-
----
-
-## 🎯 Objectives
-
-1. **Sound Detection**: Classify acoustic events into predefined categories using an SNN
-2. **Sound Localization**: Estimate the direction of sound sources using Time Difference of Arrival (TDOA)
-3. **Neuromorphic Computing**: Leverage spiking neurons for energy-efficient processing
-4. **Real-time Processing**: Enable live audio monitoring and analysis
+An ECE mini-project that classifies sounds (alarms, sirens, machinery, impacts)
+using a Spiking Neural Network (SNN) and estimates the direction the sound came from.
 
 ---
 
-## 🏗️ System Architecture
+## What currently works
 
-```
-Audio Input (Stereo)
-        ↓
-   Preprocessing
-   ├─ Noise Reduction
-   ├─ Segmentation
-   └─ Feature Extraction (MFCC)
-        ↓
-   Spike Encoding (Rate/Latency)
-        ↓
-   SNN Classification (LIF Model)
-        ↓
-   Sound Localization (GCC-PHAT)
-        ↓
-   Output: Class + Direction
-```
+| Step | Status |
+|---|---|
+| Project structure | Done |
+| Original recordings in `sounds/original/` | Done — 5 files across 4 categories |
+| Clip preparation (`prepare_dataset.py`) | Done — 319 clips, manifest CSV written |
+| MFCC feature extraction | Done (single-file proof-of-concept) |
+| Spike encoding | Done (single-file proof-of-concept) |
+| LIF neuron layer smoke test | Done — passes on all 4 categories |
+| Unit tests (SNN, localization, audio) | Done — 18 tests, all pass |
+| Model training | NOT STARTED — needs more data |
+| Dashboard | Skeleton only — not connected |
+| Live microphone recording | Not implemented |
 
 ---
 
-## 📂 Project Structure
+## Folder layout
 
 ```
 SNN_project/
-│
-├── dataset/              # Audio data storage
-│   ├── raw/             # Original audio files by category
-│   └── processed/       # Preprocessed features
-│
-├── src/                 # Source code modules
-│   ├── audio/          # Audio I/O and visualization
-│   ├── preprocessing/  # Signal processing
-│   ├── snn/            # Spiking Neural Network
-│   ├── localization/   # Direction estimation
-│   ├── integration/    # Main system pipeline
-│   └── utils/          # Configuration
-│
-├── outputs/            # Results and trained models
-│   ├── plots/         # Visualizations
-│   ├── models/        # Saved SNN models
-│   └── results/       # Evaluation metrics
-│
-├── tests/             # Unit tests
-├── app/               # Interactive dashboard
-└── docs/              # Documentation
+|
+|-- sounds/
+|   |-- original/          Original recordings (never modified)
+|   |   |-- alarms/
+|   |   |-- sirens/
+|   |   |-- machinery/
+|   |   `-- impacts/
+|   `-- prepared/          2-second 16kHz mono WAV clips + manifest.csv
+|       |-- alarms/
+|       |-- sirens/
+|       |-- machinery/
+|       `-- impacts/
+|
+|-- snn/                   SNN pipeline: config, features, spikes, model, training
+|-- audio/                 Audio loading, recording, visualization, processing
+|-- localization/          GCC-PHAT and cross-correlation direction estimation
+|-- app/                   Streamlit dashboard (skeleton)
+|-- results/               Saved models, graphs, reports
+|-- tests/                 Unit tests
+|-- docs/                  Documentation
+|
+|-- prepare_dataset.py     << Run this to prepare clips from originals
+|-- audit_dataset.py       << Run this to check what recordings you have
+|-- main.py                Entry point for the pipeline
+|-- requirements.txt
+`-- README.md
 ```
 
 ---
 
-## 🚀 Getting Started
+## Quick start
 
-### 1. Prerequisites
+### 1. Activate the virtual environment
 
-- Python 3.11.9
-- Virtual environment (already created)
+Open PowerShell in the project root and run:
 
-### 2. Install Dependencies
-
-Activate your virtual environment and install packages:
-
-```bash
-# Windows (PowerShell)
+```powershell
 .\.venv\Scripts\Activate.ps1
-
-# Install requirements
-pip install -r requirements.txt
 ```
 
-### 3. Prepare Dataset
+You will see `(.venv)` at the start of the prompt. You need to do this once
+per terminal session.
 
-Place your audio files in the appropriate folders:
+### 2. Check what recordings you have
 
-```
-dataset/raw/alarms/
-dataset/raw/sirens/
-dataset/raw/machinery/
-dataset/raw/impacts/
+```powershell
+python audit_dataset.py
 ```
 
-Supported formats: WAV, MP3, FLAC
+This scans `sounds/original/` and prints a table of every file — duration,
+sample rate, channels — and flags exact duplicates.
 
-### 4. Run the System
+### 3. Prepare 2-second clips
 
-```bash
-# Test audio loading
-python src/audio/audio_loader.py
+```powershell
+python prepare_dataset.py
+```
 
-# Train the SNN
-python src/snn/train.py
+Reads every file in `sounds/original/<category>/`, cuts it into non-overlapping
+2-second WAV clips at 16 kHz mono, and saves them in `sounds/prepared/<category>/`.
+It also writes a manifest to `sounds/prepared/manifest.csv`.
 
-# Run the full pipeline
-python src/integration/main_system.py
+To see what would happen without writing any files:
 
-# Launch the dashboard
+```powershell
+python prepare_dataset.py --dry-run
+```
+
+The script will never overwrite a clip that already exists.
+
+### 4. Run the full pipeline (stages 1-4)
+
+```powershell
+python main.py pipeline
+```
+
+This runs: prepare clips -> extract MFCCs -> encode spikes -> LIF smoke test.
+
+### 5. Run the tests
+
+```powershell
+python -m unittest tests.test_snn tests.test_localization tests.test_audio -v
+```
+
+All 18 tests pass.
+
+### 6. Launch the dashboard (skeleton only)
+
+```powershell
 streamlit run app/dashboard.py
 ```
 
----
-
-## 🧠 Key Technologies
-
-| Component | Technology |
-|-----------|-----------|
-| **Framework** | PyTorch 2.5.0 |
-| **SNN Library** | snnTorch 1.0.0 |
-| **Audio Processing** | Librosa, SoundFile |
-| **Signal Processing** | NumPy, SciPy |
-| **Visualization** | Matplotlib, Seaborn |
-| **Dashboard** | Streamlit |
+The file-upload widget works. Classification and localization are not yet connected.
 
 ---
 
-## 📊 Features
+## Current recordings
 
-### Audio Processing
-- Multi-channel audio loading
-- Noise reduction and filtering
-- MFCC and Mel-spectrogram extraction
-- Audio segmentation and windowing
+| Category | Source files | Independent sources | Clips prepared |
+|---|---|---|---|
+| alarms | alarm_clip.wav, sample.mp3 | **1** (alarm_clip.wav was cut from sample.mp3) | 281 |
+| sirens | audiopapkin-medical-ambulance-siren-290716.mp3 | 1 | 8 |
+| machinery | freesound_community-industrial-machine-cycle-73890.mp3 | 1 | 29 |
+| impacts | floraphonic-metal-hit-10-193281.mp3 | 1 | 1 |
 
-### Spiking Neural Network
-- Leaky Integrate-and-Fire (LIF) neurons
-- Rate and latency spike encoding
-- Event-driven computation
-- Low-power neuromorphic processing
-
-### Sound Localization
-- Time Difference of Arrival (TDOA)
-- Generalized Cross-Correlation with Phase Transform (GCC-PHAT)
-- Direction estimation (angle of arrival)
-- Stereo and multi-microphone support
+**Important:** All 319 alarm clips come from the same 9-minute recording.
+All 8 siren clips come from the same 15-second recording.
+This means you have **1 independent source per category**, not 319 independent
+alarms. See the data split note below.
 
 ---
 
-## 📈 Development Roadmap
+## Data split note — read this before training
 
-- [x] Project structure setup
-- [ ] Dataset collection and preparation
-- [ ] Audio preprocessing pipeline
-- [ ] SNN model training
-- [ ] Localization algorithm testing
-- [ ] System integration
-- [ ] Dashboard development
-- [ ] Performance evaluation
-- [ ] Documentation and report
+A proper train/validation/test split requires that **all clips from the same
+original recording go into only one split**. If you train on clip 5 of sample.mp3
+and test on clip 23 of sample.mp3, your results will be misleading because the
+model has already heard the same recording.
 
----
+With 1 independent source per category you **cannot make a meaningful 3-way split**.
+What you CAN do:
 
-## 🧪 Testing
+- **Minimum viable experiment (1 source per category):** Train on 80% of clips
+  from each recording, test on the remaining 20%. This tells you whether the
+  SNN can memorize the sounds it was trained on — which is useful for debugging,
+  but does not tell you whether it can recognize new recordings.
 
-Run unit tests:
-
-```bash
-# Test audio modules
-python -m unittest tests/test_audio.py
-
-# Test SNN modules
-python -m unittest tests/test_snn.py
-
-# Test localization
-python -m unittest tests/test_localization.py
-```
+- **Proper experiment:** Collect at least 5-10 independent recordings per
+  category before splitting. Each recording goes entirely into train, val, or test.
 
 ---
 
-## 📖 Configuration
+## What is still needed before real training
 
-All system parameters are centralized in `src/utils/config.py`:
-
-- Audio sample rate and segment length
-- Feature extraction parameters (MFCC, Mel)
-- SNN architecture (neurons, layers, beta)
-- Training hyperparameters
-- Localization settings (mic distance, speed of sound)
-
----
-
-## 🤝 Contributing
-
-This is an educational project. Feel free to experiment and extend functionality!
+1. **More independent recordings** — at least 5 per category from different sources.
+   See the audio collection guide in `docs/` (to be created).
+2. **A dataset loader** — code to read the manifest, load clips, and serve
+   (spike_tensor, label) batches to the training loop.
+3. **Connect training loop** — `snn/train.py` exists but has no DataLoader yet.
+4. **Evaluation** — `snn/evaluate.py` exists but needs a test DataLoader.
 
 ---
 
-## 📝 License
+## References
 
-Educational project for ECE coursework.
-
----
-
-## 👨‍💻 Author
-
-**ECE Student** – Mini Project on Neuromorphic Computing
+- snnTorch: https://snntorch.readthedocs.io/
+- Librosa audio analysis: https://librosa.org/
+- GCC-PHAT: Knapp & Carter (1976)
+- Freesound (CC-licensed recordings): https://freesound.org/
 
 ---
 
-## 📚 References
-
-1. snnTorch Documentation: https://snntorch.readthedocs.io/
-2. Librosa Audio Analysis: https://librosa.org/
-3. GCC-PHAT Algorithm: Knapp & Carter (1976)
-4. Neuromorphic Computing: Davies et al. (2018)
-
----
-
-**Version**: 1.0.0  
-**Last Updated**: December 2026
+**Python version:** 3.11.9  
+**Last updated:** December 2026
