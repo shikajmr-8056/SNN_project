@@ -1,0 +1,418 @@
+import { useSyncExternalStore } from "react";
+import { applyDetection, DEFAULT_RULES, EMPTY_TRACKER, type Alert, type AlertRules, type Tracker } from "./alerts";
+import { applyFrontOffset, directionLabel, formatAzimuth } from "./angles";
+import { CATEGORY_META } from "./categories";
+import { TRANSPORTS, type DataSource, type LinkPhase } from "./link";
+import { live, resetLive, MAX_MICS } from "./live";
+import { SimulatorSource } from "./simulator";
+import { isThemeId, type ThemeId } from "./themes";
+import { backendMessage, type Category, type Detection } from "./types";
+
+export type LinkState = "offline" | "connecting" | "live" | "sim";
+
+export interface Settings {
+  transport: string;
+  address: string;
+  serialBaud: number;
+  micDeviceId: string;
+  /** Degrees added to backend azimuths so 0° matches the physical front. */
+  frontOffset: number;
+  sensitivity: number;
+  /** 0 = off. A reported confidence below this relabels the class as unknown. */
+  unknownBelow: number;
+  lowLocThreshold: number;
+  staleSec: number;
+  idleMotion: boolean;
+  showHistory: boolean;
+  theme: ThemeId;
+  rules: AlertRules;
+}
+
+export interface Metrics {
+  level: number;
+  db: number | null;
+  peakHz: number | null;
+  centroidHz: number | null;
+  snrDb: number | null;
+}
+
+export interface DeviceStatus {
+  device: string | null;
+  channels: number | null;
+  sampleRate: number | null;
+  model: string | null;
+  latencyMs: number | null;
+  firmware: string | null;
+}
+
+export interface TermLine {
+  id: number;
+  text: string;
+  kind: "sys" | "cmd" | "evt";
+}
+
+export type DetailModal =
+  | { kind: "live"; detection: Detection; alertId: string | null }
+  | { kind: "alert"; alert: Alert };
+
+export interface SonarState {
+  link: LinkState;
+  linkDetail: string;
+  hasTelemetry: boolean;
+  detection: Detection | null;
+  metrics: Metrics | null;
+  status: DeviceStatus | null;
+  tracker: Tracker;
+  terminal: TermLine[];
+  settings: Settings;
+  panelsHidden: boolean;
+  detailId: string | null;
+  detailModal: DetailModal | null;
+}
+
+const DEFAULT_SETTINGS: Settings = {
+  transport: "websocket",
+  address: "ws://localhost:8765",
+  serialBaud: 115200,
+  micDeviceId: "",
+  frontOffset: 0,
+  sensitivity: 1,
+  unknownBelow: 0,
+  lowLocThreshold: 0.4,
+  staleSec: 2,
+  idleMotion: true,
+  showHistory: true,
+  theme: "red",
+  rules: DEFAULT_RULES,
+};
+
+let state: SonarState = {
+  link: "offline",
+  linkDetail: "",
+  hasTelemetry: false,
+  detection: null,
+  metrics: null,
+  status: null,
+  tracker: EMPTY_TRACKER,
+  terminal: [],
+  settings: DEFAULT_SETTINGS,
+  panelsHidden: false,
+  detailId: null,
+  detailModal: null,
+};
+
+const listeners = new Set<() => void>();
+const subscribe = (fn: () => void) => {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+};
+function set(patch: Partial<SonarState>): void {
+  state = { ...state, ...patch };
+  listeners.forEach((fn) => fn());
+}
+export const getState = (): SonarState => state;
+export function useSonar<T>(sel: (s: SonarState) => T): T {
+  return useSyncExternalStore(
+    subscribe,
+    () => sel(state),
+    () => sel(state),
+  );
+}
+
+let termSeq = 0;
+export function log(text: string, kind: TermLine["kind"] = "sys"): void {
+  set({ terminal: [...state.terminal, { id: ++termSeq, text, kind }].slice(-80) });
+}
+
+// ---- settings -------------------------------------------------------------------------------
+
+const STORAGE_KEY = "sonar.settings.v1";
+function syncLive(): void {
+  live.sensitivity = state.settings.sensitivity;
+  live.staleMs = state.settings.staleSec * 1000;
+}
+export function updateSettings(patch: Partial<Settings>): void {
+  set({ settings: { ...state.settings, ...patch } });
+  syncLive();
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.settings));
+  } catch {
+    /* storage unavailable */
+  }
+}
+export function updateRules(fn: (r: AlertRules) => AlertRules): void {
+  updateSettings({ rules: fn(state.settings.rules) });
+}
+
+// ---- ingest ---------------------------------------------------------------------------------
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+function resampleInto(src: number[], dst: Float32Array, lo: number, hi: number): void {
+  const n = dst.length;
+  const m = src.length;
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor((i * m) / n);
+    const b = Math.max(a + 1, Math.floor(((i + 1) * m) / n));
+    let s = 0;
+    for (let j = a; j < b; j++) s += src[j] ?? 0;
+    dst[i] = clamp(s / (b - a), lo, hi);
+  }
+}
+
+let metricsAt = 0;
+let detectionAt = -1e9;
+let historyAt = 0;
+
+export function ingest(raw: unknown): void {
+  const parsed = backendMessage.safeParse(raw);
+  if (!parsed.success) return;
+  const m = parsed.data;
+  const now = performance.now();
+
+  if (m.type === "telemetry") {
+    const level = m.level ?? (m.db != null ? (m.db + 60) / 60 : 0);
+    live.level = clamp(level, 0, 1);
+    live.hasSpectrum = !!m.spectrum?.length;
+    if (m.spectrum?.length) resampleInto(m.spectrum, live.spectrum, 0, 1);
+    else live.spectrum.fill(0);
+    live.hasWaveform = !!m.waveform?.length;
+    if (m.waveform?.length) resampleInto(m.waveform, live.waveform, -1, 1);
+    live.micCount = Math.min(MAX_MICS, m.mics?.length ?? 0);
+    for (let i = 0; i < live.micCount; i++) live.mics[i] = clamp(m.mics?.[i] ?? 0, 0, 1);
+    live.telemetryAt = now;
+    if (now - metricsAt > 200) {
+      metricsAt = now;
+      set({
+        hasTelemetry: true,
+        metrics: {
+          level: live.level,
+          db: m.db ?? null,
+          peakHz: m.peak_hz ?? null,
+          centroidHz: m.centroid_hz ?? null,
+          snrDb: m.snr_db ?? null,
+        },
+      });
+    }
+    return;
+  }
+
+  if (m.type === "detection") {
+    const s = state.settings;
+    const confidence = m.confidence ?? null;
+    let category: Category = m.category;
+    let thresholded = false;
+    if (category !== "silence" && category !== "unknown" && s.unknownBelow > 0 && confidence !== null && confidence < s.unknownBelow) {
+      category = "unknown";
+      thresholded = true;
+    }
+    const azimuth = m.azimuth != null && category !== "silence" ? applyFrontOffset(m.azimuth, s.frontOffset) : null;
+    const locQuality = m.loc_confidence ?? null;
+    const det: Detection = {
+      category,
+      thresholded,
+      confidence,
+      azimuth,
+      uncertainty: m.uncertainty ?? null,
+      locQuality,
+      intensityDb: m.intensity_db ?? null,
+      durationMs: m.duration_ms ?? null,
+      spikeRate: m.spike_rate ?? null,
+      at: Date.now(),
+    };
+    const onset = live.category !== category;
+    if (onset) live.onsetAt = now;
+    live.category = category;
+    live.azimuth = azimuth;
+    live.uncertainty = azimuth === null ? null : det.uncertainty;
+    live.lowLoc = locQuality !== null && locQuality < s.lowLocThreshold;
+    if (azimuth !== null) {
+      live.directionAt = now;
+      if (now - historyAt > 500) {
+        historyAt = now;
+        live.history.push({ azimuth, at: now });
+        if (live.history.length > 24) live.history.shift();
+      }
+    }
+    detectionAt = now;
+    const before = state.tracker;
+    const tracker = applyDetection(before, det, Date.now(), s.rules);
+    set({ detection: det, tracker });
+    if (onset && category !== "silence") {
+      const where = azimuth === null ? "DIRECTION UNAVAILABLE" : `AZ ${formatAzimuth(azimuth)} ${directionLabel(azimuth)}`;
+      log(`${CATEGORY_META[category].headline} // ${where}`, "evt");
+    }
+    const cur = tracker.alerts.find((a) => a.id === tracker.currentId);
+    const prev = before.alerts.find((a) => a.id === tracker.currentId);
+    if (cur && prev && cur.severity !== prev.severity) log(`ALERT ${cur.id} ESCALATED TO ${cur.severity.toUpperCase()}`, "cmd");
+    return;
+  }
+
+  if (m.type === "status") {
+    live.sampleRate = m.sample_rate ?? null;
+    set({
+      status: {
+        device: m.device ?? null,
+        channels: m.channels ?? null,
+        sampleRate: m.sample_rate ?? null,
+        model: m.model ?? null,
+        latencyMs: m.latency_ms ?? null,
+        firmware: m.firmware ?? null,
+      },
+    });
+    return;
+  }
+
+  log(m.text.slice(0, 200));
+}
+
+// ---- link control ---------------------------------------------------------------------------
+
+let source: DataSource | null = null;
+
+function clearSignal(): void {
+  resetLive();
+  syncLive();
+  detectionAt = -1e9;
+  set({ detection: null, metrics: null, status: null, hasTelemetry: false, tracker: { ...state.tracker, currentId: null } });
+}
+
+export function disconnect(): void {
+  if (!source) return;
+  source.stop();
+  source = null;
+  clearSignal();
+  set({ link: "offline", linkDetail: "" });
+  log("DATA LINK CLOSED.");
+}
+
+function open(next: DataSource, mode: "live" | "sim", name: string): void {
+  if (source) source.stop();
+  clearSignal();
+  source = next;
+  log(`link.open(${name})`, "cmd");
+  next.start({
+    onMessage: (raw) => {
+      if (source === next) ingest(raw);
+    },
+    onPhase: (phase: LinkPhase, detail) => {
+      if (source !== next) return;
+      if (phase === "open") {
+        set({ link: mode, linkDetail: "" });
+        log(mode === "sim" ? "SIMULATION RUNNING. SYNTHETIC DATA - NOT FROM HARDWARE." : "DATA LINK ESTABLISHED. AWAITING BACKEND FRAMES.");
+      } else if (phase === "connecting") {
+        set({ link: "connecting", linkDetail: "" });
+      } else if (phase === "retrying") {
+        if (state.link === "live") log("DATA LINK LOST.");
+        clearSignal();
+        set({ link: "connecting", linkDetail: detail ?? "RETRYING" });
+      } else {
+        source = null;
+        clearSignal();
+        set({ link: "offline", linkDetail: "" });
+        log(detail || "DATA LINK CLOSED.");
+      }
+    },
+  });
+}
+
+export function connect(): void {
+  const s = state.settings;
+  const t = TRANSPORTS.find((x) => x.id === s.transport) ?? TRANSPORTS[0];
+  if (!t) return;
+  const target =
+    t.id === "serial"
+      ? String(s.serialBaud)
+      : t.id === "mic"
+        ? s.micDeviceId
+        : s.address;
+  const label =
+    t.id === "serial"
+      ? `${t.label} ${s.serialBaud}`
+      : t.id === "mic"
+        ? `${t.label}${s.micDeviceId ? "" : " DEFAULT"}`
+        : `${t.label} ${s.address}`;
+  open(t.create(target), "live", label);
+}
+export function startSimulation(): void {
+  open(new SimulatorSource(), "sim", "SIMULATOR");
+}
+
+// ---- alerts and UI --------------------------------------------------------------------------
+
+function patchAlert(id: string, patch: { acknowledged?: boolean; dismissed?: boolean }): void {
+  set({ tracker: { ...state.tracker, alerts: state.tracker.alerts.map((a) => (a.id === id ? { ...a, ...patch } : a)) } });
+}
+export function acknowledgeAlert(id: string): void {
+  patchAlert(id, { acknowledged: true });
+  log(`alert.ack(${id})`, "cmd");
+}
+export function dismissAlert(id: string): void {
+  patchAlert(id, { dismissed: true });
+}
+export function clearAlerts(): void {
+  set({ tracker: { ...state.tracker, alerts: [], currentId: null }, detailId: null, detailModal: null });
+}
+export function clearHistory(): void {
+  live.history = [];
+  set({ tracker: { ...state.tracker, alerts: [], currentId: null }, detailId: null, detailModal: null });
+  log("HISTORY CLEARED.", "cmd");
+}
+export const setPanelsHidden = (panelsHidden: boolean): void => set({ panelsHidden });
+export const setDetailId = (detailId: string | null): void => set({ detailId });
+export function openLiveDetails(): void {
+  if (!state.detection || state.detection.category === "silence") return;
+  set({ detailModal: { kind: "live", detection: state.detection, alertId: state.tracker.currentId } });
+}
+export function openAlertDetails(alert: Alert): void {
+  set({ detailModal: { kind: "alert", alert } });
+}
+export const closeDetailModal = (): void => set({ detailModal: null });
+
+// ---- lifecycle ------------------------------------------------------------------------------
+
+let watchdog: ReturnType<typeof setInterval> | null = null;
+
+export function initStore(): void {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) {
+      const p = JSON.parse(saved) as Partial<Settings>;
+      set({
+        settings: {
+          ...DEFAULT_SETTINGS,
+          ...p,
+          theme: isThemeId(p.theme) ? p.theme : DEFAULT_SETTINGS.theme,
+          rules: { ...DEFAULT_RULES, ...p.rules, base: { ...DEFAULT_RULES.base, ...p.rules?.base }, critical: { ...DEFAULT_RULES.critical, ...p.rules?.critical } },
+        },
+      });
+    }
+  } catch {
+    /* corrupt or unavailable storage: defaults */
+  }
+  syncLive();
+  if (state.terminal.length === 0) {
+    log("SONAR INTERFACE INITIALIZED.");
+    log("NO DATA LINK. CONNECT THE BACKEND OR RUN THE SIMULATION.");
+  }
+  if (watchdog) clearInterval(watchdog);
+  watchdog = setInterval(() => {
+    const now = performance.now();
+    // The classifier went quiet: say so instead of holding the last prediction on screen.
+    if (state.detection && now - detectionAt > 3000) {
+      live.category = null;
+      live.azimuth = null;
+      set({ detection: null, tracker: { ...state.tracker, currentId: null } });
+      log("CLASSIFIER FRAMES STOPPED. CLASSIFICATION UNAVAILABLE.");
+    }
+    if (state.hasTelemetry && now - live.telemetryAt > 3000) set({ hasTelemetry: false, metrics: null });
+  }, 500);
+}
+
+export function shutdownStore(): void {
+  if (watchdog) clearInterval(watchdog);
+  watchdog = null;
+  if (source) source.stop();
+  source = null;
+  clearSignal();
+  set({ link: "offline" });
+}

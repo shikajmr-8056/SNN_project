@@ -1,0 +1,22 @@
+{
+  "extends": ["development"],
+  "browserslist": [
+    "last 2 Chrome versions",
+    "last 2 Edge versions",
+    "last 2 Firefox versions",
+    "Safari >= 18.2"
+  ],
+  "hints": {
+    "compat-api/css": [
+      "default",
+      {
+        "ignore": [
+          "color-mix",
+          "color-mix()",
+          "scrollbar-width",
+          "scrollbar-color"
+        ]
+      }
+    ]
+  }
+}
