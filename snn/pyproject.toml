@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "acoustic-snn"
+version = "0.1.0"
+description = "Neuromorphic acoustic event detection and sound source localization engine using Spiking Neural Networks."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "torch>=2.5.0",
+  "snntorch>=1.0.0",
+  "librosa>=0.10.1",
+  "soundfile>=0.12.1",
+  "scipy>=1.11.4",
+  "numpy>=1.24.4",
+  "scikit-learn>=1.3.2",
+  "matplotlib>=3.8.2",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

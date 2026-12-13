@@ -14,6 +14,7 @@ dist/
 downloads/
 eggs/
 .eggs/
+snn/src/*.egg-info/
 lib/
 lib64/
 parts/
@@ -28,35 +29,71 @@ wheels/
 .ipynb_checkpoints
 *.ipynb
 
-# PyCharm
+# IDEs
 .idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
 
-# VS Code
-.vscode/
+# Frontend (Node / Vite / Nitro / Cloudflare)
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/.output/
+frontend/.vinxi/
+frontend/.tanstack/
+frontend/.nitro/
+frontend/.wrangler/
+frontend/.dev.vars
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
 
-# Raw audio files (keep out of git — add manually or via Git LFS if needed)
+# Firmware build outputs
+hardware/firmware/build/
+hardware/firmware/**/build/
+*.uf2
+*.elf
+*.bin
+*.hex
+
+# Datasets & computed arrays (keep manifests and READMEs tracked)
 dataset/raw/**/*.wav
 dataset/raw/**/*.mp3
 dataset/raw/**/*.flac
 dataset/raw/**/*.ogg
 dataset/raw/**/*.m4a
-
-# Processed audio clips
+dataset/raw/**/*.aac
 dataset/processed/**/*.wav
 dataset/processed/**/*.mp3
-
-# Computed feature arrays and spike arrays
 dataset/processed/**/*.npy
 dataset/processed/**/*.npz
+dataset/features/**/*.npy
+dataset/features/**/*.npz
+dataset/spikes/**/*.npy
+dataset/spikes/**/*.npz
+dataset/manifests/backups/*.csv
+
+# Model checkpoints & experimental outputs
+models/checkpoints/*.pth
+models/checkpoints/*.pt
+models/checkpoints/*.onnx
+models/exported/*.pth
+models/exported/*.pt
+models/exported/*.onnx
 outputs/results/**/*.npy
 outputs/results/**/*.npz
-
-# Model checkpoints and outputs
-outputs/models/*.pth
-outputs/models/*.pt
 outputs/results/*.csv
 outputs/plots/*.png
 outputs/plots/*.jpg
+outputs/reports/*
+outputs/logs/*
+
+# Local databases & diagnostics
+*.db
+*.sqlite
+*.sqlite3
 
 # Temporary files
 *.tmp
@@ -76,6 +113,9 @@ htmlcov/
 .pytest_cache/
 .tox/
 
-# Environment variables
+# Environment variables & secrets
 .env
 .env.local
+.env.*.local
+*.pem
+*.key
