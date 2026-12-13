@@ -10,6 +10,7 @@ Run from the project root:
 
 import csv
 import hashlib
+import importlib.util
 import os
 import pathlib
 import shutil
@@ -21,12 +22,16 @@ import unittest
 import numpy as np
 import soundfile as sf
 
-# Import scripts/dataset/prepare_dataset.py without brittle package assumptions
+# Load scripts/dataset/prepare_dataset.py directly by path (avoids sys.path hacks
+# and unresolved static imports when snn/pyproject.toml is the project root).
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(PROJECT_ROOT / "scripts" / "dataset"))
-
-# We will monkey-patch these module-level paths in setUp / tearDown
-import prepare_dataset as pd_mod
+_SCRIPT_PATH = PROJECT_ROOT / "scripts" / "dataset" / "prepare_dataset.py"
+_spec = importlib.util.spec_from_file_location("prepare_dataset", _SCRIPT_PATH)
+if _spec is None or _spec.loader is None:
+    raise ImportError(f"Cannot load prepare_dataset from {_SCRIPT_PATH}")
+pd_mod = importlib.util.module_from_spec(_spec)
+sys.modules["prepare_dataset"] = pd_mod
+_spec.loader.exec_module(pd_mod)
 
 
 # ---------------------------------------------------------------------------

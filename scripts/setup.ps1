@@ -1,4 +1,4 @@
-﻿# scripts/setup.ps1 — Set up local Python editable package and verify frontend dependencies on Windows PowerShell
+# scripts/setup.ps1 — Set up local Python editable package and verify frontend dependencies on Windows PowerShell
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot

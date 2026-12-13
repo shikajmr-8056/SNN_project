@@ -1,4 +1,4 @@
-﻿# scripts/start.ps1 — Launch the SONAR web frontend development server
+# scripts/start.ps1 — Launch the SONAR web frontend development server
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
