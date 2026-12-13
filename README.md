@@ -72,53 +72,51 @@ per terminal session.
 ### 2. Check what recordings you have
 
 ```powershell
-python audit_dataset.py
+python prepare_dataset.py --report-only
 ```
 
-This scans `sounds/original/` and prints a table of every file — duration,
-sample rate, channels — and flags exact duplicates.
+Shows a summary of the manifest: how many clips, how many source files, and
+how many confirmed independent recordings per category.  Nothing is written.
 
-### 3. Prepare 2-second clips
-
-```powershell
-python prepare_dataset.py
-```
-
-Reads every file in `sounds/original/<category>/`, cuts it into non-overlapping
-2-second WAV clips at 16 kHz mono, and saves them in `sounds/prepared/<category>/`.
-It also writes a manifest to `sounds/prepared/manifest.csv`.
-
-To see what would happen without writing any files:
+### 3. Preview clip preparation without writing anything
 
 ```powershell
 python prepare_dataset.py --dry-run
 ```
 
-The script will never overwrite a clip that already exists.
+Shows exactly what would be created.  Safe to run any time.
 
-### 4. Run the full pipeline (stages 1-4)
+### 4. Prepare clips from new recordings
+
+```powershell
+python prepare_dataset.py
+```
+
+Reads every audio file in `sounds/original/<category>/`, cuts each into
+non-overlapping 2-second WAV clips at 16 kHz mono, and saves them in
+`sounds/prepared/<category>/`.  Existing clips are always skipped — never
+overwritten.  The manifest is backed up before every update and written
+atomically, so a crash cannot corrupt it.
+
+### 5. Run the full pipeline (stages 1-4)
 
 ```powershell
 python main.py pipeline
 ```
 
-This runs: prepare clips -> extract MFCCs -> encode spikes -> LIF smoke test.
-
-### 5. Run the tests
+### 6. Run the tests
 
 ```powershell
-python -m unittest tests.test_snn tests.test_localization tests.test_audio -v
+python -m unittest tests.test_snn tests.test_localization tests.test_audio tests.test_prepare_dataset -v
 ```
 
-All 18 tests pass.
+All 31 tests pass (18 existing + 13 new dataset-preparation tests).
 
-### 6. Launch the dashboard (skeleton only)
+### 7. Launch the dashboard (skeleton only)
 
 ```powershell
 streamlit run app/dashboard.py
 ```
-
-The file-upload widget works. Classification and localization are not yet connected.
 
 ---
 
@@ -138,34 +136,68 @@ alarms. See the data split note below.
 
 ---
 
-## Data split note — read this before training
+## How to add more recordings
 
-A proper train/validation/test split requires that **all clips from the same
-original recording go into only one split**. If you train on clip 5 of sample.mp3
-and test on clip 23 of sample.mp3, your results will be misleading because the
-model has already heard the same recording.
+To collect more independent recordings for a category:
 
-With 1 independent source per category you **cannot make a meaningful 3-way split**.
-What you CAN do:
+1. Download a sound file from [Freesound](https://freesound.org) —
+   use the CC0 or Attribution licence filter so you can use it freely.
+2. Copy it into the correct folder:
+   - `sounds\original\alarms\`
+   - `sounds\original\sirens\`
+   - `sounds\original\machinery\`
+   - `sounds\original\impacts\`
+3. Run the preparation script — it finds the new file, skips already-processed
+   ones, and appends new clips to the manifest:
+   ```powershell
+   .\.venv\Scripts\Activate.ps1
+   python prepare_dataset.py
+   ```
+4. Confirm the new clips appear: `python prepare_dataset.py --report-only`
 
-- **Minimum viable experiment (1 source per category):** Train on 80% of clips
-  from each recording, test on the remaining 20%. This tells you whether the
-  SNN can memorize the sounds it was trained on — which is useful for debugging,
-  but does not tell you whether it can recognize new recordings.
+**Keep a note of the URL and licence** for each file you download.
+The manifest stores the SHA-256 hash of each original, so you can always
+trace which clips came from which recording.
 
-- **Proper experiment:** Collect at least 5-10 independent recordings per
-  category before splitting. Each recording goes entirely into train, val, or test.
+**If two files are related** (one is an excerpt of the other, or the same
+recording saved under two names), add both their SHA-256 hashes to the
+`KNOWN_SOURCE_GROUPS` dictionary in `prepare_dataset.py` under the same group
+name.  The report will then count them as one independent source.
+
+## How many recordings do I need?
+
+This target is a minimum to run experiments.  It does **not** guarantee good model accuracy.
+
+| Use case | Independent recordings per category |
+|---|---|
+| Pipeline smoke test (does the code run?) | 1 — you have this now |
+| Meaningful train/test split | 5 — each recording goes entirely into train or test |
+| Initial accuracy estimate worth reporting | 10+ from varied sources |
+
+With fewer than 5 independent recordings per category you cannot create a valid
+train/validation/test split.  Any accuracy number you get will describe how well
+the model memorized the training recordings, not whether it generalizes.
+
+---
+
+## Data split rule
+
+All clips from the same original recording must go into **only one** of
+training, validation, or test.  If you put clip 5 from `sample.mp3` in
+training and clip 23 from the same file in test, the model will have already
+heard that recording — the test result means nothing.
+
+The `source_group` column in `manifest.csv` is how the split loader will
+enforce this.  All clips sharing a group name will be assigned together.
 
 ---
 
 ## What is still needed before real training
 
-1. **More independent recordings** — at least 5 per category from different sources.
-   See the audio collection guide in `docs/` (to be created).
-2. **A dataset loader** — code to read the manifest, load clips, and serve
-   (spike_tensor, label) batches to the training loop.
-3. **Connect training loop** — `snn/train.py` exists but has no DataLoader yet.
-4. **Evaluation** — `snn/evaluate.py` exists but needs a test DataLoader.
+1. At least 5 independent recordings per category.
+2. A dataset loader that reads the manifest and serves batches to the training loop.
+3. Connect `snn/train.py` to a real DataLoader.
+4. Connect `snn/evaluate.py` to a test DataLoader.
 
 ---
 
