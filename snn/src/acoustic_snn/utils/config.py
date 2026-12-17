@@ -12,6 +12,9 @@ ORIGINALS_DIR = DATASET_DIR / "raw"
 PREPARED_DIR = DATASET_DIR / "processed"
 MANIFESTS_DIR = DATASET_DIR / "manifests"
 MANIFEST_PATH = MANIFESTS_DIR / "manifest.csv"
+UNIFIED_MANIFEST_PATH = MANIFESTS_DIR / "unified_manifest.csv"
+MODE1_MANIFEST_PATH = MANIFESTS_DIR / "mode1_priority_manifest.csv"
+MACHINERY_MANIFEST_PATH = MANIFESTS_DIR / "machinery_manifest.csv"
 
 # One representative raw recording per class used by the stage 1-4 proof-of-concept pipeline.
 ORIGINAL_FILES = {
@@ -23,6 +26,16 @@ ORIGINAL_FILES = {
 
 CLASS_NAMES = ["alarms", "sirens", "machinery", "impacts"]
 NUM_CLASSES = len(CLASS_NAMES)  # 4
+EVENT_CLASS_NAMES = ["alarm", "siren", "machinery", "background"]
+NUM_EVENT_CLASSES = len(EVENT_CLASS_NAMES)  # 4
+PRIORITY_CLASS_NAMES = ["alarm", "siren", "background"]
+MACHINERY_CLASS_NAMES = ["normal", "abnormal"]
+
+# Live inference & decision thresholds (configurable; uncalibrated score thresholds)
+LIVE_STEPS_PER_FRAME = 1
+SILENCE_DB_THRESHOLD = -52.0
+UNKNOWN_CONFIDENCE_THRESHOLD = 0.35
+UNKNOWN_MARGIN_THRESHOLD = 0.06
 
 # Audio processing
 SAMPLE_RATE = 16000
@@ -59,6 +72,14 @@ LOCALIZATION_METHOD = "gcc_phat"
 MODELS_DIR = PROJECT_ROOT / "models" / "checkpoints"
 EXPORTED_MODELS_DIR = PROJECT_ROOT / "models" / "exported"
 MODEL_PATH = MODELS_DIR / "snn_model.pth"
+EVENT_MODEL_DIR = MODELS_DIR / "event_snn"
+EVENT_V2_MODEL_DIR = MODELS_DIR / "event_snn_v2"
+EVENT_V3_MODEL_DIR = MODELS_DIR / "event_snn_v3"
+EVENT_4CLS_MODEL_DIR = MODELS_DIR / "event_snn_4cls"
+EVENT_PRIORITY_MODEL_DIR = MODELS_DIR / "event_snn_priority"
+MACHINERY_MODELS_DIR = MODELS_DIR / "machinery"
+MACHINERY_LOGMEL_MODELS_DIR = MODELS_DIR / "machinery_logmel"
+MACHINERY_SNN_MODELS_DIR = MODELS_DIR / "machinery_snn"
 
 OUTPUTS_DIR = PROJECT_ROOT / "outputs"
 RESULTS_DIR = OUTPUTS_DIR  # legacy alias

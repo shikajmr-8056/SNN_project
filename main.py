@@ -19,10 +19,10 @@ def run_pipeline():
 
 def run_audit():
     """Scan dataset/raw/ and print a dataset report."""
-    scripts_dataset = str(Path(__file__).resolve().parent / "scripts" / "dataset")
-    if scripts_dataset not in sys.path:
-        sys.path.insert(0, scripts_dataset)
-    from audit_dataset import main as audit
+    project_root = str(Path(__file__).resolve().parent)
+    if project_root not in sys.path:
+        sys.path.insert(0, project_root)
+    from scripts.dataset.audit_dataset import main as audit
 
     audit()
 

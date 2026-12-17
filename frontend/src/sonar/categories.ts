@@ -1,4 +1,4 @@
-import type { Category } from "./types";
+import type { Category, LegacyCategory } from "./types";
 
 export interface WaveProfile {
   /** Wavefronts visible at once between the outer ring and the array. */
@@ -52,14 +52,6 @@ export const CATEGORY_META: Record<Category, CategoryMeta> = {
     context: "Continuous machinery-like sound detected.",
     wave: { bands: 7, speed: 0.3, sharp: 0.16, strength: 0.5, gateHz: 0, burst: false, pulse: false },
   },
-  impact: {
-    label: "IMPACT",
-    color: "#b56bff",
-    headline: "IMPACT DETECTED",
-    note: "INSPECT SOURCE IF UNEXPECTED",
-    context: "Impact-like transient detected. Inspect the source if unexpected.",
-    wave: { bands: 1, speed: 0, sharp: 0.1, strength: 1.2, gateHz: 0, burst: true, pulse: false },
-  },
   unknown: {
     label: "UNKNOWN",
     color: "#f3ede9",
@@ -77,3 +69,22 @@ export const CATEGORY_META: Record<Category, CategoryMeta> = {
     wave: { bands: 1, speed: 0, sharp: 0.1, strength: 0, gateHz: 0, burst: false, pulse: false },
   },
 };
+
+/** Read-only metadata preserved so archived historic alerts remain accurately labelled. */
+export const LEGACY_CATEGORY_META: Record<LegacyCategory, CategoryMeta> = {
+  impact: {
+    label: "IMPACT (ARCHIVED)",
+    color: "#b56bff",
+    headline: "IMPACT DETECTED (ARCHIVED)",
+    note: "HISTORICAL RECORD",
+    context: "Historical impact event preserved from an earlier session.",
+    wave: { bands: 1, speed: 0, sharp: 0.1, strength: 0, gateHz: 0, burst: false, pulse: false },
+  },
+};
+
+export function getCategoryMeta(cat: Category | LegacyCategory): CategoryMeta {
+  if (cat in LEGACY_CATEGORY_META) {
+    return LEGACY_CATEGORY_META[cat as LegacyCategory];
+  }
+  return CATEGORY_META[cat as Category];
+}

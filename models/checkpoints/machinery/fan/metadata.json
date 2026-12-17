@@ -1,0 +1,107 @@
+{
+  "trained_at": "2026-12-13T12:34:18Z",
+  "machine_type": "fan",
+  "detection_paradigm": "unsupervised_anomaly_detection_trained_on_normal_only",
+  "threshold": 0.4438700489699846,
+  "preprocessing": {
+    "sample_rate": 16000,
+    "clip_samples": 32000,
+    "n_mfcc": 13,
+    "n_fft": 1024,
+    "hop_length": 256
+  },
+  "normalization": {
+    "mean": [
+      -340.345703125,
+      82.84154510498047,
+      1.486844778060913,
+      16.57426643371582,
+      2.4106972217559814,
+      6.926377296447754,
+      1.6737935543060303,
+      5.2180562019348145,
+      -1.8435264825820923,
+      2.0286943912506104,
+      -1.0810880661010742,
+      1.708019733428955,
+      0.31300440430641174
+    ],
+    "std": [
+      21.971567153930664,
+      19.353866577148438,
+      9.911094665527344,
+      11.522514343261719,
+      6.635024547576904,
+      7.559009075164795,
+      5.895242691040039,
+      5.306222438812256,
+      5.167026042938232,
+      5.16345739364624,
+      5.917746543884277,
+      5.164247035980225,
+      5.109858989715576
+    ]
+  },
+  "model_config": {
+    "architecture": "MachineryAnomalyAutoencoder",
+    "input_dim": 13,
+    "latent_dim": 6
+  },
+  "dataset": {
+    "source": "DCASE 2020 Challenge Task 2 (MIMII subset, CC BY-NC-SA 4.0)",
+    "train_normal_clips": 240,
+    "val_clips": 240,
+    "test_clips": 240,
+    "val_machine_ids": [
+      "id_00",
+      "id_02"
+    ],
+    "test_machine_ids": [
+      "id_04",
+      "id_06"
+    ]
+  },
+  "evaluation": {
+    "test_roc_auc": 0.5358,
+    "test_pauc_max_fpr_0_1": 0.492,
+    "test_false_alarm_rate": 0.0667,
+    "test_miss_rate": 0.95,
+    "test_confusion": {
+      "tn": 112,
+      "fp": 8,
+      "fn": 114,
+      "tp": 6
+    },
+    "test_classification_report": {
+      "normal": {
+        "precision": 0.49557522123893805,
+        "recall": 0.9333333333333333,
+        "f1-score": 0.6473988439306358,
+        "support": 120.0
+      },
+      "abnormal": {
+        "precision": 0.42857142857142855,
+        "recall": 0.05,
+        "f1-score": 0.08955223880597014,
+        "support": 120.0
+      },
+      "accuracy": 0.49166666666666664,
+      "macro avg": {
+        "precision": 0.46207332490518327,
+        "recall": 0.4916666666666667,
+        "f1-score": 0.368475541368303,
+        "support": 240.0
+      },
+      "weighted avg": {
+        "precision": 0.46207332490518327,
+        "recall": 0.49166666666666664,
+        "f1-score": 0.36847554136830296,
+        "support": 240.0
+      }
+    }
+  },
+  "limitations": [
+    "Valid only for DCASE-like fan acoustics; do not apply to unrelated machine types.",
+    "Trained strictly on normal sounds without fault-type labels; detects deviation from normal, not specific faulty components."
+  ]
+}

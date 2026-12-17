@@ -1,0 +1,107 @@
+{
+  "trained_at": "2026-12-13T12:34:47Z",
+  "machine_type": "pump",
+  "detection_paradigm": "unsupervised_anomaly_detection_trained_on_normal_only",
+  "threshold": 0.44095978364348415,
+  "preprocessing": {
+    "sample_rate": 16000,
+    "clip_samples": 32000,
+    "n_mfcc": 13,
+    "n_fft": 1024,
+    "hop_length": 256
+  },
+  "normalization": {
+    "mean": [
+      -338.84527587890625,
+      74.13250732421875,
+      4.069525718688965,
+      16.45983123779297,
+      6.102437496185303,
+      8.359330177307129,
+      1.8353644609451294,
+      2.811354637145996,
+      -1.8340517282485962,
+      0.968907356262207,
+      0.471192330121994,
+      0.5710651874542236,
+      -1.640966773033142
+    ],
+    "std": [
+      23.869731903076172,
+      21.34634017944336,
+      10.161543846130371,
+      11.221860885620117,
+      7.181126594543457,
+      7.678307056427002,
+      5.920275688171387,
+      5.504706859588623,
+      5.826329231262207,
+      5.820433139801025,
+      7.32578706741333,
+      6.246453285217285,
+      6.250812530517578
+    ]
+  },
+  "model_config": {
+    "architecture": "MachineryAnomalyAutoencoder",
+    "input_dim": 13,
+    "latent_dim": 6
+  },
+  "dataset": {
+    "source": "DCASE 2020 Challenge Task 2 (MIMII subset, CC BY-NC-SA 4.0)",
+    "train_normal_clips": 240,
+    "val_clips": 240,
+    "test_clips": 240,
+    "val_machine_ids": [
+      "id_00",
+      "id_02"
+    ],
+    "test_machine_ids": [
+      "id_04",
+      "id_06"
+    ]
+  },
+  "evaluation": {
+    "test_roc_auc": 0.6901,
+    "test_pauc_max_fpr_0_1": 0.5128,
+    "test_false_alarm_rate": 0.0833,
+    "test_miss_rate": 0.8167,
+    "test_confusion": {
+      "tn": 110,
+      "fp": 10,
+      "fn": 98,
+      "tp": 22
+    },
+    "test_classification_report": {
+      "normal": {
+        "precision": 0.5288461538461539,
+        "recall": 0.9166666666666666,
+        "f1-score": 0.6707317073170732,
+        "support": 120.0
+      },
+      "abnormal": {
+        "precision": 0.6875,
+        "recall": 0.18333333333333332,
+        "f1-score": 0.2894736842105263,
+        "support": 120.0
+      },
+      "accuracy": 0.55,
+      "macro avg": {
+        "precision": 0.6081730769230769,
+        "recall": 0.5499999999999999,
+        "f1-score": 0.48010269576379977,
+        "support": 240.0
+      },
+      "weighted avg": {
+        "precision": 0.6081730769230769,
+        "recall": 0.55,
+        "f1-score": 0.48010269576379977,
+        "support": 240.0
+      }
+    }
+  },
+  "limitations": [
+    "Valid only for DCASE-like pump acoustics; do not apply to unrelated machine types.",
+    "Trained strictly on normal sounds without fault-type labels; detects deviation from normal, not specific faulty components."
+  ]
+}

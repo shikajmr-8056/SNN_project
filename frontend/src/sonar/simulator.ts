@@ -21,8 +21,6 @@ const SCRIPT: Step[] = [
   { cat: "siren", dur: 8, az: [30, 70], conf: 0.94, unc: 12, q: 0.9 },
   { cat: "silence", dur: 2.5 },
   { cat: "machinery", dur: 7, az: [200, 200], conf: 0.88, unc: 18, q: 0.8 },
-  { cat: "silence", dur: 2 },
-  { cat: "impact", dur: 1.2, az: [310, 310], conf: 0.81, unc: 25, q: 0.7 },
   { cat: "silence", dur: 2.5 },
   { cat: "alarm", dur: 6, az: [120, 120], conf: 0.9, unc: 10, q: 0.85 },
   { cat: "silence", dur: 2 },
@@ -62,7 +60,7 @@ export class SimulatorSource implements DataSource {
     });
     this.timer = setInterval(() => {
       const t = (performance.now() - t0) / 1000;
-      const { step, p, local } = at(t);
+      const { step, p } = at(t);
       const az = step.az ? lerpAngle(step.az[0], step.az[1], p) : null;
 
       let level = 0.04 + Math.random() * 0.01;
@@ -71,7 +69,6 @@ export class SimulatorSource implements DataSource {
       const gate = Math.sin(t * Math.PI * 5) > 0 ? 1 : 0.15;
       if (step.cat === "siren") level = 0.72 + 0.06 * Math.sin(t * 3);
       if (step.cat === "machinery") level = 0.5 + 0.04 * Math.sin(t * 40);
-      if (step.cat === "impact") level = 0.95 * Math.exp(-local * 3.5);
       if (step.cat === "alarm") level = 0.7 * gate;
       if (step.cat === "unknown") level = 0.38 + 0.08 * Math.sin(t * 1.7);
       const sirenF = 950 + 450 * Math.sin(t * Math.PI * 1.2);
@@ -80,7 +77,6 @@ export class SimulatorSource implements DataSource {
         let v = 0.02 + Math.random() * 0.02;
         if (step.cat === "siren") v += 0.9 * peak(f, sirenF, 140) + 0.45 * peak(f, sirenF * 2, 180) + 0.2 * peak(f, sirenF * 3, 220);
         if (step.cat === "machinery") v += (0.75 * (0.6 + 0.4 * Math.sin(i * 2.1 + t * 30))) / (1 + f / 500) + 0.25 * peak(f, 2400, 300);
-        if (step.cat === "impact") v += 0.9 * Math.exp(-local * 3.5) * (0.6 + 0.4 * Math.random()) * Math.exp(-f / 5000);
         if (step.cat === "alarm") v += gate * (0.9 * peak(f, 3000, 130) + 0.5 * peak(f, 3500, 130));
         if (step.cat === "unknown") v += 0.45 * peak(f, 1800 + 400 * Math.sin(t), 900) * (0.7 + 0.3 * Math.random());
         spec.push(Math.min(1, v));

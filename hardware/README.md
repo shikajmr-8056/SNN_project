@@ -2,8 +2,8 @@
 
 ## Current Status
 
+- **Assembly status:** **Hardware assembled; Pico integration/testing pending.** Physical Pico 2 W + 4 x INMP441 perfboard array has been assembled; GPIO pin mappings, array calibration, and USB serial streaming are pending integration/testing.
 - **Firmware status:** **Incomplete / Not Implemented.** Only the empty placeholder file [pico_blink](firmware/pico_blink) (0 bytes) currently exists. No working C/C++ firmware or PIO I2S capture program has been implemented, compiled, or tested on hardware.
-- **Assembly status:** Hardware assembly and passive component selection are in progress. GPIO pin assignments, perfboard dimensions, and microphone coordinates are **not yet confirmed** (see [frontend/src/sonar/hardware.ts](../frontend/src/sonar/hardware.ts) for illustrative UI geometry only).
 
 ## Planned Directory Ownership
 

@@ -1,34 +1,34 @@
-# Backend Service Boundary
+# Backend Service (`backend/`)
 
-## Current Status
+Live Python acoustic monitoring backend built with **Starlette + Uvicorn + WebSockets + `sounddevice`**, consuming the consolidated `acoustic_snn` package.
 
-- **Implementation status:** **Not yet implemented.** No FastAPI application, pyserial acquisition daemon, alert manager, or live WebSocket server exists in this directory yet.
-- **Illustrative WebSocket bridge:** A minimal reference sender (`sonar_bridge_example.py`) imported from the frontend repository is located at [shared/protocols/websocket/sonar_bridge_example.py](../shared/protocols/websocket/sonar_bridge_example.py).
+## Implemented Modules
 
-## Planned Architecture
+- `backend/app/config.py` — Sample rate (`16 kHz`), window (`2.0 s`), hop (`0.25 s`), silence/unknown thresholds (`0.35 / 0.06`), alert hysteresis (`confirm_windows=2`, `clear_windows=6`), and machine profile (`none`, `fan`, `pump`).
+- `backend/app/devices/transports/`
+  - `base.py` — Unified `AudioTransport` interface shared across all audio sources.
+  - `browser_mic.py` — Browser microphone transport (`BrowserMicTransport`) accepting binary float32 PCM over WebSocket, resampling (`48/44.1 kHz -> 16 kHz`) into the shared ring buffer.
+  - `laptop_mic.py` — Real-time `sounddevice` mono `16 kHz` backend host microphone capture and device enumeration.
+  - `file_stream.py` — Deterministic WAV/array replay transport for reproducible testing.
+  - `pico_usb.py` — Serial port enumeration (`list_serial_ports`) and `PicoUsbCdcTransport` interface for the assembled Pico 2 W + 4 x INMP441 hardware (`"Hardware assembled; Pico integration/testing pending"`; firmware & binary decoder not yet implemented).
+- `backend/app/alerts/lifecycle.py` — `EventLifecycleManager` (confirmation hysteresis, persistence, cooldown/resolution, disconnect = `"Monitoring unavailable"`, normal/unavailable machinery never triggers fault alerts).
+- `backend/app/services/monitor.py` — `AcousticMonitorService` (2-second ring buffer, ~20 Hz waveform/spectrum/dBFS telemetry, `0.25 s` inference hop, bidirectional WebSocket control + PCM ingest + JSON detection broadcast).
+- `backend/app/main.py` — ASGI server exposing `GET /api/health`, `GET /api/devices`, `GET /api/serial/ports`, `POST /api/serial/connect`, `POST /api/serial/disconnect`, `GET|POST /api/config`, and `WebSocket /ws` (and `/`).
 
-When implemented, the Python backend will consume the consolidated `acoustic_snn` package (`snn/src/acoustic_snn/`) without duplicating SNN or localization algorithms:
+## Running Locally (Windows PowerShell)
 
-```text
-backend/
-├── app/
-│   ├── api/                    # REST endpoints (configuration, history, health)
-│   ├── websocket/              # Live detection/telemetry WebSocket server
-│   ├── devices/
-│   │   ├── transports/         # USB CDC serial (pyserial); optional future Wi-Fi
-│   │   ├── protocols/          # Binary frame decoder, sequence & CRC checks
-│   │   └── diagnostics/        # Connection state, packet loss, throughput, latency
-│   ├── services/               # Multichannel buffering, SNN inference, TDOA localization
-│   ├── alerts/                 # Event activation, severity, cooldown, termination
-│   ├── schemas/                # Structured message models matching shared/protocols/
-│   ├── storage/                # Optional SQLite event history
-│   ├── config.py
-│   └── main.py
-└── tests/
+```powershell
+.\scripts\start_backend.ps1
 ```
 
-## Design Rules
+Or manually:
 
-- Primary hardware transport is **USB CDC serial** (`pyserial`), preserving synchronized 4-channel audio prior to localization.
-- Real-time frontend updates use **WebSocket** conforming to [shared/protocols/websocket/telemetry-protocol.md](../shared/protocols/websocket/telemetry-protocol.md) and [frontend/src/sonar/types.ts](../frontend/src/sonar/types.ts).
-- Hardware disconnection must be surfaced explicitly as disconnected/unknown state — never as confirmation that an alarm stopped.
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8765
+```
+
+## Running Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s backend\tests -v
+```

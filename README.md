@@ -1,6 +1,8 @@
 # Neuromorphic Acoustic Event Detection and Sound Source Localization Using Spiking Neural Networks
 
-Monorepo for an intelligent acoustic monitoring system combining **Spiking Neural Networks (snnTorch / PyTorch)**, **Time Difference of Arrival (TDOA) localization**, and the **SONAR** 3D WebGL monitoring interface, targeting a **Raspberry Pi Pico 2 W + 4 x INMP441** microphone array.
+Monorepo for a real-time acoustic monitoring prototype combining **Spiking Neural Networks (snnTorch / PyTorch)**, a **Python Starlette + WebSocket backend** reading your **laptop microphone**, and the **SONAR** 3D WebGL dashboard — while keeping a clean hardware transport boundary for a future **Raspberry Pi Pico 2 W + 4 x INMP441** microphone array.
+
+> **Important Prototype Disclaimer:** This system is a research and engineering prototype evaluated on limited public audio subsets. It is **not** a certified life-safety alarm or industrial fault diagnostic device.
 
 ---
 
@@ -8,113 +10,167 @@ Monorepo for an intelligent acoustic monitoring system combining **Spiking Neura
 
 | Component | Status | Details |
 |---|---|---|
-| **Web Dashboard (`frontend/`)** | Implemented & builds | React 19, TanStack Start, Three.js, Tailwind v4, Vitest (`20` tests pass). Includes built-in simulation link and WebSocket / Web Serial / Web Audio adapters. |
-| **SNN & DSP Engine (`snn/`)** | Implemented (offline) | Installable package `acoustic_snn`: 16 kHz MFCC extraction, rate/latency spike encoding, 2-layer `LIFClassifier`, 2-channel GCC-PHAT & cross-correlation (`31` unit tests pass). |
-| **Dataset Pipeline (`scripts/dataset/`)** | Implemented & tested | Safe, idempotent 2 s 16 kHz clip slicing, SHA-256 source/clip tracking, 16-column `dataset/manifests/manifest.csv` (`319` prepared clips from `5` files / `1` independent source per class). |
-| **Model Training** | Not started | Requires collecting >= 5–10 independent recordings per category + background class and implementing a source-grouped DataLoader. **No trained `.pth` model exists yet.** |
-| **Backend Service (`backend/`)** | Planned (not built) | Boundary and roadmap documented; minimal WebSocket example exists in `shared/protocols/websocket/sonar_bridge_example.py`. |
-| **Pico 2 W Firmware (`hardware/`)** | Incomplete | Only 0-byte `hardware/firmware/pico_blink` placeholder exists; RP2350 PIO/DMA/USB CDC firmware not yet implemented. |
+| **Web Dashboard (`frontend/`)** | Implemented & verified | React 19, TanStack Start, Three.js, Tailwind v4. Two monitoring modes (**Alarm & Siren Priority** and **Machine Monitoring**), WebSocket (`LIVE` laptop mic mode), Pico serial controls, and clearly labelled `SIMULATION` demo mode. |
+| **Live Backend (`backend/`)** | Implemented & verified | Starlette + Uvicorn + WebSockets + `BrowserMicTransport` / `LaptopMicTransport`, `/api/serial/*` endpoints, `/api/config` monitoring mode switching, and alert hysteresis lifecycle. |
+| **Mode 1 Priority SNN (`snn/`)** | Trained & evaluated | Active 3-class `SpikingSpectroTemporalSNN` (`alarm`, `siren`, `background`; checkpoint `event_snn_priority`) trained on source-group-split ESC-50 + FSD50K (PP-verified) + UrbanSound8K + SESA + DCASE normal clips (`90.84%` held-out test accuracy). Legacy 5-class checkpoints with `impact` are archived/rejected. |
+| **Mode 2 Machinery SNN (`snn/`)** | Trained & evaluated | Per-machine supervised `SpikingConvClassifier` (`normal` vs `abnormal`; checkpoints `machinery_snn/fan` and `machinery_snn/pump`) trained on DCASE 2020 Task 2 `fan` and `pump`. Both profiles are honestly flagged `experimental` due to cross-machine-ID generalization limits (the older `MachineryAnomalyAutoencoder` was a conventional ReLU autoencoder, not an SNN). |
+| **Localization & Pico 2 W (`hardware/`)** | Hardware assembled; integration/testing pending | Single laptop mic is mono (`azimuth: null` -> `DIRECTION UNAVAILABLE`). Physical Pico 2 W + 4 x INMP441 array is assembled; RP2350 USB CDC firmware, binary decoder, and 4-mic calibration remain pending integration/testing. |
 
 ---
 
 ## System Architecture
 
 ```text
-4 x INMP441 Microphones ──(I2S)──► Raspberry Pi Pico 2 W (RP2350)
-                                          │
-                          USB CDC Serial (framed binary audio)
-                                          ▼
-                                   Python Backend
-                         ┌────────────────┴────────────────┐
-                         ▼                                 ▼
-              SNN Classification                  Sound Localization
-            (acoustic_snn.networks)          (acoustic_snn.localization)
-                         └────────────────┬────────────────┘
-                                          ▼
-                              Event & Alert Manager
-                                          │
-                                  WebSocket (JSON)
-                                          ▼
-                            SONAR Web Dashboard (frontend/)
+Laptop Microphone (mono, working now via sounddevice)
+   OR (future) 4 x INMP441 Mics ──(I2S/PIO/DMA)──► Pico 2 W ──(USB CDC)──► PicoUsbTransport
+                                                                                  │
+                                                                                  ▼
+                                                                    Python Backend (backend/)
+                                                              ┌───────────────────┴───────────────────┐
+                                                              ▼                                       ▼
+                                               Event SNN + Machinery AE                Mono -> Direction Unavailable
+                                                (acoustic_snn.inference)               Future 4-ch -> GCC-PHAT TDOA
+                                                              └───────────────────┬───────────────────┘
+                                                                                  ▼
+                                                                      Event & Alert Lifecycle
+                                                                                  │
+                                                                          WebSocket (JSON)
+                                                                                  ▼
+                                                                    SONAR Dashboard (frontend/)
 ```
 
-See [docs/architecture/SYSTEM_ARCHITECTURE.md](docs/architecture/SYSTEM_ARCHITECTURE.md), [docs/architecture/FOLDER_STRUCTURE.md](docs/architecture/FOLDER_STRUCTURE.md), and [shared/protocols/websocket/telemetry-protocol.md](shared/protocols/websocket/telemetry-protocol.md).
+See [docs/architecture/SYSTEM_ARCHITECTURE.md](docs/architecture/SYSTEM_ARCHITECTURE.md), [docs/api/API_OVERVIEW.md](docs/api/API_OVERVIEW.md), and [shared/protocols/websocket/telemetry-protocol.md](shared/protocols/websocket/telemetry-protocol.md).
 
 ---
 
-## Repository Structure
+## Beginner Step-by-Step Guide (Windows PowerShell)
 
-- `frontend/` — SONAR React + Three.js web dashboard (`npm run dev`, `npm test`, `npm run build`)
-- `backend/` — Planned Python FastAPI + pyserial + WebSocket backend service
-- `snn/` — Consolidated Python package `acoustic_snn` (`snn/src/acoustic_snn/`, `snn/tests/`, `snn/pyproject.toml`)
-- `hardware/` — Raspberry Pi Pico 2 W + 4 x INMP441 hardware workspace
-- `shared/protocols/` — Canonical WebSocket and proposed USB CDC protocol docs
-- `dataset/` — Raw recordings (`raw/`), prepared 2 s clips (`processed/`), and `manifests/manifest.csv`
-- `models/` — Model checkpoints (`checkpoints/`) and exported weights (`exported/`)
-- `outputs/` — Generated MFCC/spike `.npy` arrays (`results/`), plots, reports, logs
-- `scripts/` — Dataset preparation/audit, diagnostics, setup/start scripts, GSD validators
-- `tests/integration/` — Monorepo integration tests
-- `docs/` — Architecture, hardware, API, and migration documentation
+All commands below assume you open PowerShell inside `c:\SNN_project`.
 
----
+### 1. Install Dependencies
 
-## Installation & Quick Start (Windows PowerShell)
-
-### 1. Python Environment & `acoustic_snn` Package
+Python environment (`.venv` already configured; install/refresh dependencies if needed):
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-.\scripts\setup.ps1
-```
-
-Or manually:
-
-```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pip install --no-build-isolation --no-deps -e .\snn
 ```
 
-### 2. Run Dataset Audit & Preparation
+Frontend dependencies (`frontend/`):
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\dataset\audit_dataset.py
-.\.venv\Scripts\python.exe scripts\dataset\prepare_dataset.py --report-only
-.\.venv\Scripts\python.exe scripts\dataset\prepare_dataset.py --dry-run
-.\.venv\Scripts\python.exe scripts\dataset\prepare_dataset.py
+Push-Location frontend
+npm install
+Pop-Location
 ```
 
-### 3. Run the Proof-of-Concept SNN Pipeline (Stages 1–4)
+### 2. Prepare Public Datasets (Optional — Already Prepared Locally)
+
+Existing `dataset/raw/`, `dataset/processed/`, and `dataset/manifests/manifest.csv` are preserved untouched. To re-download public subsets (ESC-50, SESA `casual`, FSD50K PP-predominant alarms/sirens/background, UrbanSound8K `siren`/background, and DCASE 2020 `fan`/`pump`) or rebuild `dataset/manifests/mode1_priority_manifest.csv` and `dataset/manifests/machinery_manifest.csv`:
 
 ```powershell
-.\.venv\Scripts\python.exe main.py pipeline
+.\.venv\Scripts\python.exe scripts\dataset\download_datasets.py
+.\.venv\Scripts\python.exe scripts\dataset\prepare_mode_datasets.py
 ```
 
-### 4. Run Python Tests
+Dataset sources, URLs, licenses, and provenance limitations are documented in [dataset/SOURCES_AND_LICENSES.md](dataset/SOURCES_AND_LICENSES.md).
+
+### 3. Train and Evaluate Models (CPU-Friendly for 8 GB RAM)
+
+Both trainers split strictly by `source_group` / `source_file` (no recording appears across train/validation/test) and save weights + evaluation reports separately:
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s snn\tests -v
-.\.venv\Scripts\python.exe -m unittest discover -s tests\integration -v
+# Train Mode 1 Alarm & Siren Priority SNN -> models\checkpoints\event_snn_priority\
+.\.venv\Scripts\python.exe -m acoustic_snn.training.train_mode1_snn --epochs 32 --overwrite
+
+# Train Mode 2 Machinery Condition SNNs -> models\checkpoints\machinery_snn\
+.\.venv\Scripts\python.exe -m acoustic_snn.training.train_mode2_snn --machines fan pump --epochs 24 --overwrite
 ```
 
-### 5. Run the Frontend Dashboard (SONAR)
+### 4. Start the Backend and Dashboard in Two Separate Terminals
+
+**Terminal 1 — Python Backend (Laptop Mic + SNN + WebSocket on port `8765`):**
 
 ```powershell
-cd frontend
+.\scripts\start_backend.ps1
+```
+
+*(Or run directly: `.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8765`)*
+
+**Terminal 2 — SONAR Frontend Dashboard (Vite dev server on port `8080`):**
+
+```powershell
+Push-Location frontend
 npm run dev
+Pop-Location
 ```
 
-Frontend verification commands:
+Then open **http://localhost:8080** in your browser.
 
-```powershell
-cd frontend
-npm test
-.\node_modules\.bin\tsc.cmd --noEmit
-npm run build
-```
+### 5. Select and Test the Laptop Microphone in SONAR
+
+1. In the **HARDWARE LINK** panel on the dashboard:
+   - **LAPTOP / USB MIC:** Captures your selected browser microphone via Web Audio (`getUserMedia`) and streams real PCM audio frames over WebSocket directly into the Python SNN backend.
+   - **PICO USB ARRAY:** Shows **Hardware assembled; Pico integration/testing pending** with port selector (`SCAN`), baud rate selector, and **CONNECT / DISCONNECT** (reports real port/decoder status until firmware & USB binary decoder are implemented).
+   - **SIMULATE:** Runs synthetic scripted demo traffic (`SIMULATION` badge) and is never presented as real hardware.
+2. Confirm the **Backend WebSocket address** (`ws://localhost:8765`), pick your microphone, choose **SELECT MONITORING MODE**:
+   - **ALARM & SIREN PRIORITY** (Mode 1: detects `alarm`, `siren`, `background`, `unknown`)
+   - **MACHINE MONITORING** (Mode 2: choose a supported machine — `FAN` or `PUMP`, marked `EXPERIMENTAL` — detects `Normal operation` vs `Possible abnormal machine sound`)
+   and click **CONNECT**.
+3. Speak or play a recorded alarm, siren, or machinery clip near your mic and observe **ACOUSTIC EVENT INTELLIGENCE**, **ACTIVE ALERTS**, and **2D/3D RADAR** (`DIRECTION UNAVAILABLE` is expected for mono mic input).
+4. Optional mic hardware check via CLI before opening the dashboard:
+   ```powershell
+   .\.venv\Scripts\python.exe -c "import sounddevice as sd; print(sd.query_devices())"
+   ```
 
 ---
 
-## Known Limitations
+## What Each Dashboard State and Alert Means
 
-1. **Dataset imbalance & single independent source per class:** `dataset/raw/` contains 5 files where `alarm_clip.wav` is an excerpt of `sample.mp3`, leaving **1 independent source per category** (`alarms`: 281 clips, `sirens`: 8 clips, `machinery`: 29 clips, `impacts`: 1 clip). Train/val/test splitting must be grouped by `source_group` / `source_hash` once additional independent recordings are collected.
-2. **No background / no-event class yet:** Training on 4 event classes alone forces every sound into one of those 4 labels.
-3. **No live hardware streaming yet:** Pico 2 W PIO/DMA I2S firmware, USB CDC binary framing, and the Python backend bridge are not yet built; live 4-channel localization calibration is pending hardware assembly.
+| Display Label | Condition / Rule | Alert Behavior |
+|---|---|---|
+| `Alarm detected` | Mode 1 SNN predicts `alarm` above confidence/margin gates | **High alert** after confirmation windows; resolves cleanly after clearing windows |
+| `Siren detected` | Mode 1 SNN predicts `siren` above confidence/margin gates | **High alert** after confirmation windows; resolves cleanly after clearing windows |
+| `Normal operation (fan/pump)` | Mode 2 Machinery SNN predicts `normal` (score < threshold) | **No fault alert raised** |
+| `Possible abnormal machine sound` | Mode 2 Machinery SNN predicts `abnormal` (score >= threshold) | **Warning alert** after confirmation windows (indicates anomaly vs normal training data, not specific fault cause) |
+| `Unsupported / unknown machine` | Mode 2 active, but no validated model exists for the selected machine | **No fault alert** (never classifies an unsupported machine as healthy or faulty) |
+| `Monitoring — no target event` | Audio RMS below silence threshold or Mode 1 predicted as `background` | Normal monitoring state |
+| `Unknown / uncertain` | Model confidence or top-2 margin below threshold | No emergency alert forced |
+| `Model not ready` | Required checkpoint missing or incompatible | Live audio RMS/spectrum still streams; no fake labels |
+| `Monitoring unavailable` | Mic/hardware stream stopped or WebSocket disconnected | Indicates lost signal — never misreports that an active alarm stopped |
+| `DIRECTION UNAVAILABLE` | Single mono laptop microphone (`azimuth: null`) | Honest unknown direction (never shows simulated degrees as real) |
+
+**Single-label limitation:** Each 2-second window outputs one primary label (`multi_label_supported: false`); overlapping events (e.g., an alarm while machinery is running) are not yet independently unmixed, although the WebSocket message schema includes `secondary_events: []` for future expansion.
+
+---
+
+## Future Raspberry Pi Pico 2 W Integration Pathway
+
+The live backend isolates audio sources behind the abstract `AudioTransport` interface (`backend/app/devices/transports/base.py`):
+
+- **Current:** `LaptopMicTransport` (`sounddevice` mono stream -> `azimuth = null`).
+- **Next hardware step:** Complete RP2350 PIO/DMA 4-channel I2S capture on Pico 2 W + INMP441 array -> framed USB CDC packets -> implement `PicoUsbTransport` feeding synced 4-channel buffers -> `acoustic_snn.localization` (GCC-PHAT TDOA) + `EventPredictor` -> same `AcousticMonitorService` -> SONAR WebSocket.
+
+No hardware assembly, USB cable streaming, or 360° array calibration is claimed complete yet.
+
+---
+
+## Verification Commands
+
+```powershell
+# SNN unit tests
+.\.venv\Scripts\python.exe -m unittest discover -s snn\tests -v
+
+# Backend lifecycle, transport & API/WebSocket tests
+.\.venv\Scripts\python.exe -m unittest discover -s backend\tests -v
+
+# Monorepo imports & trained-model end-to-end integration tests
+.\.venv\Scripts\python.exe -m unittest discover -s tests\integration -v
+
+# Frontend tests, TypeScript check & production build
+Push-Location frontend
+npm test
+.\node_modules\.bin\tsc.cmd --noEmit
+npm run build
+Pop-Location
+```

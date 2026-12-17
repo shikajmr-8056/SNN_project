@@ -27,7 +27,8 @@ export default function SonarApp() {
   const idleMotion = useSonar((s) => s.settings.idleMotion);
   const showHistory = useSonar((s) => s.settings.showHistory);
   const theme = useSonar((s) => s.settings.theme);
-  const category = useSonar((s) => s.detection?.category ?? null);
+  const det = useSonar((s) => s.detection);
+  const category = det?.category ?? null;
   const activeTheme = getTheme(theme);
 
   useEffect(() => {
@@ -87,10 +88,24 @@ export default function SonarApp() {
 
   const status =
     link === "sim" ? { dot: "dot-sim", text: "SIMULATION — SYNTHETIC DATA, NOT HARDWARE" }
-    : link === "live" ? (hasData ? { dot: "dot-live", text: "LIVE MONITORING" } : { dot: "dot-off", text: "LINK OPEN — AWAITING DATA" })
+    : link === "live" ? (
+      det?.hardwareConnected === false
+        ? { dot: "dot-off", text: "MONITORING UNAVAILABLE — AUDIO DISCONNECTED" }
+        : det?.modelReady === false
+          ? { dot: "dot-off", text: "TELEMETRY ONLY — MODEL NOT READY" }
+          : hasData
+            ? { dot: "dot-live", text: "LIVE MONITORING" }
+            : { dot: "dot-off", text: "LINK OPEN — AWAITING DATA" }
+    )
     : link === "connecting" ? { dot: "dot-off", text: "CONNECTING TO BACKEND" }
     : { dot: "dot-off", text: "OFFLINE — NO DATA LINK" };
-  const stateLine = category === null ? "CLASSIFICATION UNAVAILABLE" : category === "silence" ? "MONITORING — NO SIGNIFICANT ACOUSTIC EVENT" : CATEGORY_META[category].headline;
+  const stateLine =
+    det?.hardwareConnected === false ? "MONITORING UNAVAILABLE"
+    : det?.modelReady === false ? "MODEL NOT READY"
+    : det?.displayLabel ? det.displayLabel.toUpperCase()
+    : category === null ? "CLASSIFICATION UNAVAILABLE"
+    : category === "silence" ? "MONITORING — NO SIGNIFICANT ACOUSTIC EVENT"
+    : CATEGORY_META[category].headline;
 
   const themeVars = {
     "--primary": activeTheme.css.primary,

@@ -1,9 +1,10 @@
 import { MAX_MICS } from "./live";
 
 /**
- * Transport-agnostic data link. The app only needs parsed JSON messages (see types.ts), so the
- * physical route (WebSocket, Web Serial, Web Audio mic, ...) is an adapter chosen at runtime.
- * To add one: implement DataSource and register it in TRANSPORTS.
+ * Audio-source and backend-link adapters.
+ * WebSocket is the communication link to the Python SNN backend; real audio sources
+ * (browser laptop/USB mic and future Pico USB array) feed that same
+ * Python backend inference pipeline.
  */
 export type LinkPhase = "connecting" | "open" | "retrying" | "closed";
 
@@ -21,23 +22,8 @@ export interface Transport {
   id: string;
   label: string;
   addressHint: string;
-  create(address: string): DataSource;
-}
-
-interface WebSerialPortInfo {
-  usbVendorId?: number;
-  usbProductId?: number;
-}
-
-interface WebSerialPort {
-  readable: ReadableStream<Uint8Array> | null;
-  open(options: { baudRate: number }): Promise<void>;
-  close(): Promise<void>;
-  getInfo?(): WebSerialPortInfo;
-}
-
-interface WebSerial {
-  requestPort(): Promise<WebSerialPort>;
+  available?: boolean;
+  create(address: string, backendUrl?: string): DataSource;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -47,194 +33,123 @@ export function parseBaudRate(raw: string): number {
   return Number.isFinite(n) && n >= 300 && n <= 4_000_000 ? n : 115200;
 }
 
-/** Newline-free JSON text frames over a WebSocket, with automatic reconnect. */
-class WebSocketSource implements DataSource {
-  private ws: WebSocket | null = null;
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private stopped = false;
-  constructor(private url: string) {}
+export const PICO_STATUS_TEXT = "Hardware assembled; Pico integration/testing pending";
 
-  start(h: LinkHandlers): void {
-    this.stopped = false;
-    const open = () => {
-      if (this.stopped) return;
-      h.onPhase("connecting");
-      let ws: WebSocket;
-      try {
-        ws = new WebSocket(this.url);
-      } catch {
-        h.onPhase("closed", "INVALID ADDRESS");
-        return;
-      }
-      this.ws = ws;
-      ws.onopen = () => h.onPhase("open");
-      ws.onmessage = (e) => {
-        if (typeof e.data !== "string") return;
-        try {
-          h.onMessage(JSON.parse(e.data));
-        } catch {
-          /* malformed frame: ignored, never invented */
-        }
-      };
-      ws.onclose = () => {
-        if (this.stopped) return;
-        h.onPhase("retrying", "RETRYING");
-        this.timer = setTimeout(open, 2000);
-      };
-    };
-    open();
-  }
-
-  stop(): void {
-    this.stopped = true;
-    if (this.timer) clearTimeout(this.timer);
-    if (this.ws) {
-      this.ws.onclose = null;
-      this.ws.close();
-    }
-    this.ws = null;
+function wsToHttpOrigin(wsUrl: string): string | null {
+  try {
+    const u = new URL(wsUrl);
+    const proto = u.protocol === "wss:" ? "https:" : "http:";
+    return `${proto}//${u.host}`;
+  } catch {
+    return null;
   }
 }
 
 /**
- * Direct USB CDC serial connection via Web Serial API (e.g. Raspberry Pi Pico 2 W over USB).
- * Expects newline-delimited JSON matching docs/telemetry-protocol.md; non-JSON lines are shown
- * in the system terminal so board boot/debug prints remain visible.
+ * Pico 2 W + 4 x INMP441 USB CDC serial array adapter.
+ * Validates port/baud selection against the Python backend serial endpoints and reports
+ * real port/connection errors or implementation status without simulating hardware.
  */
-class UsbSerialSource implements DataSource {
-  private port: WebSerialPort | null = null;
-  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-  private stopped = false;
+class PicoUsbSource implements DataSource {
+  private port: string;
   private baudRate: number;
+  private backendUrl: string;
+  private stopped = false;
 
-  constructor(baudRaw: string) {
-    this.baudRate = parseBaudRate(baudRaw);
+  constructor(target: string, backendUrl: string = "ws://localhost:8765") {
+    const parts = target.split("|");
+    if (parts.length >= 2) {
+      this.port = (parts[0] ?? "").trim();
+      this.baudRate = parseBaudRate(parts[1] ?? "115200");
+    } else {
+      this.port = "";
+      this.baudRate = parseBaudRate(target);
+    }
+    this.backendUrl = backendUrl;
   }
 
   start(h: LinkHandlers): void {
     this.stopped = false;
-    const serial = (navigator as Navigator & { serial?: WebSerial }).serial;
-    if (!serial) {
-      h.onPhase("closed", "WEB SERIAL UNSUPPORTED (USE CHROME OR EDGE)");
+    if (!this.port) {
+      const msg = "NO SERIAL PORT SELECTED. SELECT A PORT OR CLICK SCAN.";
+      h.onMessage({ type: "log", text: `PICO USB ARRAY: ${msg}` });
+      h.onPhase("closed", msg);
       return;
     }
-    h.onPhase("connecting");
-    void this.connect(serial, h);
+    const origin = wsToHttpOrigin(this.backendUrl);
+    if (!origin) {
+      const msg = "INVALID BACKEND ADDRESS FOR SERIAL PORT CONTROL.";
+      h.onMessage({ type: "log", text: `PICO USB ARRAY: ${msg}` });
+      h.onPhase("closed", msg);
+      return;
+    }
+    h.onPhase("connecting", `${this.port} @ ${this.baudRate}`);
+    void this.connectPort(origin, h);
   }
 
-  private async connect(serial: WebSerial, h: LinkHandlers): Promise<void> {
+  private async connectPort(origin: string, h: LinkHandlers): Promise<void> {
     try {
-      const port = await serial.requestPort();
-      if (this.stopped) return;
-      this.port = port;
-      await port.open({ baudRate: this.baudRate });
-      if (this.stopped) {
-        await port.close().catch(() => undefined);
-        return;
-      }
-
-      const info = port.getInfo?.();
-      const vidPid =
-        info?.usbVendorId != null && info?.usbProductId != null
-          ? `${info.usbVendorId.toString(16).padStart(4, "0").toUpperCase()}:${info.usbProductId.toString(16).padStart(4, "0").toUpperCase()}`
-          : null;
-
-      h.onPhase("open");
-      h.onMessage({
-        type: "status",
-        device: vidPid ? `USB SERIAL (${vidPid})` : "USB SERIAL DEVICE",
-        model: `USB CDC @ ${this.baudRate} BAUD`,
+      const res = await fetch(`${origin}/api/serial/connect`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ port: this.port, baudrate: this.baudRate }),
       });
-
-      await this.readLoop(port, h);
-      if (!this.stopped) {
-        await this.cleanup();
-        h.onPhase("closed", "USB SERIAL DISCONNECTED");
-      }
-    } catch (err) {
       if (this.stopped) return;
-      await this.cleanup();
-      const name = err instanceof Error ? err.name : "";
-      const detail =
-        name === "NotFoundError" || name === "AbortError"
-          ? "NO USB PORT SELECTED"
-          : name === "InvalidStateError" || name === "NetworkError"
-            ? "USB PORT BUSY OR FAILED TO OPEN"
-            : "USB SERIAL ERROR";
-      h.onPhase("closed", detail);
-    }
-  }
-
-  private async readLoop(port: WebSerialPort, h: LinkHandlers): Promise<void> {
-    if (!port.readable) return;
-    const reader = port.readable.getReader();
-    this.reader = reader;
-    const decoder = new TextDecoder("utf-8", { fatal: false });
-    let buffer = "";
-
-    while (!this.stopped) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      buffer += decoder.decode(value, { stream: true });
-      let nl = buffer.indexOf("\n");
-      while (nl !== -1) {
-        const line = buffer.slice(0, nl).replace(/\r$/, "").trim();
-        buffer = buffer.slice(nl + 1);
-        if (line) this.dispatchLine(line, h);
-        nl = buffer.indexOf("\n");
-      }
-    }
-    const tail = (buffer + decoder.decode()).replace(/\r$/, "").trim();
-    if (tail && !this.stopped) this.dispatchLine(tail, h);
-  }
-
-  private dispatchLine(line: string, h: LinkHandlers): void {
-    if (line.startsWith("{") && line.endsWith("}")) {
-      try {
-        h.onMessage(JSON.parse(line));
+      const body = (await res.json().catch(() => ({}))) as {
+        connected?: boolean;
+        error?: string;
+        code?: string;
+        status_text?: string;
+      };
+      if (res.ok && body.connected) {
+        h.onPhase("open");
+        h.onMessage({
+          type: "status",
+          audio_source: "pico_usb_cdc",
+          device: `Pico 2 W USB Array (${this.port} @ ${this.baudRate})`,
+          channels: 4,
+          sample_rate: 16000,
+          hardware_connected: true,
+        });
         return;
-      } catch {
-        /* fall through and show malformed JSON line as terminal text */
       }
+      const errText = body.error || body.status_text || PICO_STATUS_TEXT;
+      h.onMessage({ type: "log", text: `PICO USB ARRAY: ${errText}` });
+      h.onPhase("closed", errText.toUpperCase());
+    } catch {
+      if (this.stopped) return;
+      const errText = `SERIAL CONNECTION FAILED (${this.port} @ ${this.baudRate}) — BACKEND OFFLINE`;
+      h.onMessage({ type: "log", text: `PICO USB ARRAY: ${errText}` });
+      h.onPhase("closed", errText);
     }
-    h.onMessage({ type: "log", text: line });
-  }
-
-  private async cleanup(): Promise<void> {
-    const reader = this.reader;
-    const port = this.port;
-    this.reader = null;
-    this.port = null;
-    if (reader) {
-      await reader.cancel().catch(() => undefined);
-      try {
-        reader.releaseLock();
-      } catch {
-        /* already released */
-      }
-    }
-    if (port) await port.close().catch(() => undefined);
   }
 
   stop(): void {
     this.stopped = true;
-    void this.cleanup();
+    const origin = wsToHttpOrigin(this.backendUrl);
+    if (origin) {
+      void fetch(`${origin}/api/serial/disconnect`, { method: "POST" }).catch(() => undefined);
+    }
   }
 }
 
 /**
- * Direct audio capture via Web Audio API for a laptop microphone or USB audio interface.
- * Produces real-time waveform, spectrum, RMS level, and per-channel mic meters without
- * inventing SNN classification or direction-of-arrival estimates.
+ * Real laptop / USB microphone capture via Web Audio getUserMedia, streaming raw float32
+ * PCM audio chunks over WebSocket into the Python backend SNN + machinery pipeline.
  */
 class MicAudioSource implements DataSource {
   private stream: MediaStream | null = null;
   private ctx: AudioContext | null = null;
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private srcNode: MediaStreamAudioSourceNode | null = null;
+  private procNode: ScriptProcessorNode | null = null;
+  private muteNode: GainNode | null = null;
+  private ws: WebSocket | null = null;
   private stopped = false;
 
-  constructor(private deviceId: string) {}
+  constructor(
+    private deviceId: string,
+    private backendUrl: string = "ws://localhost:8765",
+  ) {}
 
   start(h: LinkHandlers): void {
     this.stopped = false;
@@ -264,14 +179,57 @@ class MicAudioSource implements DataSource {
     }
   }
 
+  private openBackendSocket(h: LinkHandlers): Promise<WebSocket> {
+    return new Promise((resolve, reject) => {
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(this.backendUrl);
+      } catch {
+        reject(new Error("INVALID BACKEND WEBSOCKET ADDRESS"));
+        return;
+      }
+      let settled = false;
+      ws.onopen = () => {
+        settled = true;
+        resolve(ws);
+      };
+      ws.onerror = () => {
+        if (!settled) {
+          settled = true;
+          reject(new Error("BACKEND OFFLINE — START PYTHON BACKEND FOR SNN CLASSIFICATION"));
+        }
+      };
+      ws.onclose = () => {
+        if (!settled) {
+          settled = true;
+          reject(new Error("BACKEND OFFLINE — START PYTHON BACKEND FOR SNN CLASSIFICATION"));
+          return;
+        }
+        if (this.stopped) return;
+        this.cleanup();
+        h.onPhase("closed", "BACKEND WEBSOCKET CLOSED");
+      };
+      ws.onmessage = (e) => {
+        if (typeof e.data !== "string") return;
+        try {
+          h.onMessage(JSON.parse(e.data));
+        } catch {
+          /* malformed frame ignored */
+        }
+      };
+    });
+  }
+
   private async connect(h: LinkHandlers): Promise<void> {
     try {
-      const stream = await this.openStream();
+      const [stream, ws] = await Promise.all([this.openStream(), this.openBackendSocket(h)]);
       if (this.stopped) {
         stream.getTracks().forEach((t) => t.stop());
+        ws.close();
         return;
       }
       this.stream = stream;
+      this.ws = ws;
 
       const AudioCtx = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) {
@@ -284,114 +242,54 @@ class MicAudioSource implements DataSource {
       if (ctx.state === "suspended") await ctx.resume();
 
       const src = ctx.createMediaStreamSource(stream);
+      this.srcNode = src;
       const track = stream.getAudioTracks()[0];
       const channels = clamp(track?.getSettings().channelCount ?? src.channelCount ?? 1, 1, MAX_MICS);
 
-      const main = ctx.createAnalyser();
-      main.fftSize = 1024;
-      main.smoothingTimeConstant = 0.45;
-      src.connect(main);
-
-      const splitter = ctx.createChannelSplitter(channels);
-      src.connect(splitter);
-      const chAnalysers: AnalyserNode[] = [];
-      for (let i = 0; i < channels; i++) {
-        const a = ctx.createAnalyser();
-        a.fftSize = 256;
-        splitter.connect(a, i);
-        chAnalysers.push(a);
-      }
+      // Zero-gain sink keeps ScriptProcessor active across browsers without speaker feedback
+      const proc = ctx.createScriptProcessor(4096, 1, 1);
+      const mute = ctx.createGain();
+      mute.gain.value = 0;
+      this.procNode = proc;
+      this.muteNode = mute;
 
       if (track) {
         track.addEventListener("ended", () => {
           if (this.stopped) return;
+          try {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: "audio_source_error", reason: "MICROPHONE DISCONNECTED" }));
+            }
+          } catch {
+            /* ignore */
+          }
           this.cleanup();
           h.onPhase("closed", "MICROPHONE DISCONNECTED");
         });
       }
 
+      ws.send(
+        JSON.stringify({
+          type: "audio_source_start",
+          source: "browser_mic",
+          device: track?.label || "Laptop / USB Mic",
+          sample_rate: ctx.sampleRate,
+          channels,
+        }),
+      );
+
+      proc.onaudioprocess = (evt) => {
+        if (this.stopped || ws.readyState !== WebSocket.OPEN) return;
+        const ch0 = evt.inputBuffer.getChannelData(0);
+        const pcmCopy = new Float32Array(ch0);
+        ws.send(pcmCopy.buffer);
+      };
+
+      src.connect(proc);
+      proc.connect(mute);
+      mute.connect(ctx.destination);
+
       h.onPhase("open");
-      h.onMessage({
-        type: "status",
-        device: track?.label || "MICROPHONE INPUT",
-        channels,
-        sample_rate: ctx.sampleRate,
-        model: "DIRECT AUDIO (NO SNN)",
-      });
-      h.onMessage({ type: "log", text: "DIRECT AUDIO INPUT ACTIVE (TELEMETRY ONLY - NO SNN CLASSIFIER)." });
-
-      const tdBuf = new Float32Array(main.fftSize);
-      const freqBuf = new Uint8Array(main.frequencyBinCount);
-      const chBuf = new Float32Array(256);
-      const binHz = ctx.sampleRate / main.fftSize;
-
-      this.timer = setInterval(() => {
-        if (this.stopped) return;
-        main.getFloatTimeDomainData(tdBuf);
-        main.getByteFrequencyData(freqBuf);
-
-        let sumSq = 0;
-        for (let i = 0; i < tdBuf.length; i++) {
-          const v = tdBuf[i] ?? 0;
-          sumSq += v * v;
-        }
-        const rms = Math.sqrt(sumSq / tdBuf.length);
-        const db = 20 * Math.log10(Math.max(rms, 1e-5));
-        const level = clamp((db + 60) / 60, 0, 1);
-
-        const waveform: number[] = [];
-        const step = Math.max(1, Math.floor(tdBuf.length / 256));
-        for (let i = 0; i < 256; i++) waveform.push(clamp(tdBuf[i * step] ?? 0, -1, 1));
-
-        const bins = 64;
-        const specStep = Math.max(1, Math.floor(freqBuf.length / bins));
-        const spectrum: number[] = [];
-        let maxMag = 0;
-        let maxIdx = 0;
-        let weightedHz = 0;
-        let totalMag = 0;
-        for (let i = 0; i < bins; i++) {
-          let sum = 0;
-          for (let j = 0; j < specStep; j++) {
-            const idx = i * specStep + j;
-            const mag = (freqBuf[idx] ?? 0) / 255;
-            sum += mag;
-            if (idx > 0 && mag > maxMag) {
-              maxMag = mag;
-              maxIdx = idx;
-            }
-            if (idx > 0) {
-              weightedHz += idx * binHz * mag;
-              totalMag += mag;
-            }
-          }
-          spectrum.push(clamp(sum / specStep, 0, 1));
-        }
-
-        const mics = chAnalysers.map((a) => {
-          a.getFloatTimeDomainData(chBuf);
-          let chSq = 0;
-          for (let i = 0; i < chBuf.length; i++) {
-            const v = chBuf[i] ?? 0;
-            chSq += v * v;
-          }
-          const chDb = 20 * Math.log10(Math.max(Math.sqrt(chSq / chBuf.length), 1e-5));
-          return clamp((chDb + 60) / 60, 0, 1);
-        });
-
-        const audible = db > -55;
-        h.onMessage({
-          type: "telemetry",
-          level,
-          db,
-          spectrum,
-          waveform,
-          mics,
-          peak_hz: audible && maxMag > 0.02 ? maxIdx * binHz : null,
-          centroid_hz: audible && totalMag > 0 ? weightedHz / totalMag : null,
-          snr_db: null,
-        });
-      }, 33);
     } catch (err) {
       if (this.stopped) return;
       this.cleanup();
@@ -401,14 +299,39 @@ class MicAudioSource implements DataSource {
           ? "MICROPHONE PERMISSION DENIED"
           : name === "NotFoundError"
             ? "MICROPHONE NOT FOUND"
-            : "MICROPHONE ERROR";
+            : err instanceof Error && err.message
+              ? err.message
+              : "MICROPHONE ERROR";
       h.onPhase("closed", detail);
     }
   }
 
   private cleanup(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
+    if (this.procNode) {
+      this.procNode.onaudioprocess = null;
+      this.procNode.disconnect();
+      this.procNode = null;
+    }
+    if (this.srcNode) {
+      this.srcNode.disconnect();
+      this.srcNode = null;
+    }
+    if (this.muteNode) {
+      this.muteNode.disconnect();
+      this.muteNode = null;
+    }
+    if (this.ws) {
+      this.ws.onclose = null;
+      try {
+        if (this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(JSON.stringify({ type: "audio_source_stop" }));
+        }
+      } catch {
+        /* ignore */
+      }
+      this.ws.close();
+      this.ws = null;
+    }
     if (this.stream) {
       this.stream.getTracks().forEach((t) => t.stop());
       this.stream = null;
@@ -427,21 +350,17 @@ class MicAudioSource implements DataSource {
 
 export const TRANSPORTS: Transport[] = [
   {
-    id: "websocket",
-    label: "WEBSOCKET",
+    id: "mic",
+    label: "LAPTOP / USB MIC",
     addressHint: "ws://localhost:8765",
-    create: (address) => new WebSocketSource(address),
+    available: true,
+    create: (deviceId, backendUrl) => new MicAudioSource(deviceId, backendUrl || "ws://localhost:8765"),
   },
   {
     id: "serial",
-    label: "USB SERIAL",
+    label: "PICO USB ARRAY",
     addressHint: "115200",
-    create: (baud) => new UsbSerialSource(baud),
-  },
-  {
-    id: "mic",
-    label: "LAPTOP / USB MIC",
-    addressHint: "",
-    create: (deviceId) => new MicAudioSource(deviceId),
+    available: true,
+    create: (target, backendUrl) => new PicoUsbSource(target, backendUrl || "ws://localhost:8765"),
   },
 ];

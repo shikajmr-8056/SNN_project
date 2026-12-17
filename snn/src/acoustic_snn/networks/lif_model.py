@@ -3,6 +3,7 @@
 import snntorch as snn
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 
 class LIFClassifier(nn.Module):
@@ -14,12 +15,14 @@ class LIFClassifier(nn.Module):
         hidden_size: int,
         output_size: int,
         beta: float = 0.9,
+        dropout: float = 0.0,
     ):
         super().__init__()
         self.fc1 = nn.Linear(input_size, hidden_size)
         self.lif1 = snn.Leaky(beta=beta)
         self.fc2 = nn.Linear(hidden_size, output_size)
         self.lif2 = snn.Leaky(beta=beta)
+        self.dropout = float(dropout)
 
     def forward(self, x):
         """
@@ -36,6 +39,8 @@ class LIFClassifier(nn.Module):
 
         for step in range(x.size(0)):
             spk1, mem1 = self.lif1(self.fc1(x[step]), mem1)
+            if self.dropout > 0.0 and self.training:
+                spk1 = F.dropout(spk1, p=self.dropout, training=True)
             spk2, mem2 = self.lif2(self.fc2(spk1), mem2)
             spk_out_rec.append(spk2)
             mem_out_rec.append(mem2)

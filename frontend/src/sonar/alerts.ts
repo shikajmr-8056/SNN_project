@@ -1,4 +1,4 @@
-import type { Category, EventCategory, Severity } from "./types";
+import type { Category, EventCategory, LegacyCategory, MachineCondition, Severity } from "./types";
 
 /** User-configurable escalation policy. Nothing is "dangerous" by loudness alone. */
 export interface AlertRules {
@@ -18,7 +18,7 @@ export interface AlertRules {
 }
 
 export const DEFAULT_RULES: AlertRules = {
-  base: { alarm: "warning", siren: "warning", impact: "warning", machinery: "info", unknown: "info" },
+  base: { alarm: "warning", siren: "warning", machinery: "info", unknown: "info" },
   cooldownSec: 10,
   critical: {
     enabled: true,
@@ -36,6 +36,7 @@ export interface SeverityInput {
   persistenceMs: number;
   repeats: number;
   intensityDb: number | null;
+  machineCondition?: MachineCondition | null | undefined;
 }
 
 const RANK: Record<Severity, number> = { info: 0, warning: 1, critical: 2 };
@@ -47,6 +48,10 @@ const RANK: Record<Severity, number> = { info: 0, warning: 1, critical: 2 };
 export function computeSeverity(i: SeverityInput, rules: AlertRules): Severity | null {
   const base = rules.base[i.category];
   if (base === "off") return null;
+  const effectiveBase: Severity =
+    i.category === "machinery" && i.machineCondition === "abnormal" && RANK[base] < RANK.warning
+      ? "warning"
+      : base;
   const c = rules.critical;
   const escalates =
     c.enabled &&
@@ -55,12 +60,13 @@ export function computeSeverity(i: SeverityInput, rules: AlertRules): Severity |
     i.confidence >= c.minConfidence &&
     (c.minIntensityDb === null || (i.intensityDb !== null && i.intensityDb >= c.minIntensityDb)) &&
     (i.persistenceMs >= c.minPersistenceSec * 1000 || i.repeats >= c.minRepeats);
-  return escalates ? "critical" : base;
+  return escalates ? "critical" : effectiveBase;
 }
 
 export interface Alert {
   id: string;
-  category: EventCategory;
+  /** Active event categories; "impact" retained strictly for read-only historical events. */
+  category: EventCategory | LegacyCategory;
   severity: Severity;
   firstSeen: number;
   lastSeen: number;
@@ -72,6 +78,7 @@ export interface Alert {
   confidence: number | null;
   intensityDb: number | null;
   durationMs: number;
+  scoresCalibrated?: boolean | null;
   acknowledged: boolean;
   dismissed: boolean;
 }
@@ -92,6 +99,12 @@ export interface DetectionInput {
   azimuth: number | null;
   intensityDb: number | null;
   durationMs: number | null;
+  machineCondition?: MachineCondition | null | undefined;
+  modelReady?: boolean | null | undefined;
+  hardwareConnected?: boolean | null | undefined;
+  alertState?: string | null | undefined;
+  alertActive?: boolean | null | undefined;
+  scoresCalibrated?: boolean | null | undefined;
 }
 
 /** Folds one detection into the alert history: continue, group within cooldown, or raise new. */
@@ -101,7 +114,21 @@ export function applyDetection(
   now: number,
   rules: AlertRules,
 ): Tracker {
+  if (det.modelReady === false || det.hardwareConnected === false) {
+    return tr;
+  }
+  // Respect backend confirmation gating: when the backend explicitly reports an unconfirmed
+  // pending window ("monitoring" & alertActive === false), do not create a premature UI alert.
+  if (det.alertState === "monitoring" && det.alertActive === false) {
+    return tr;
+  }
   if (det.category === "silence") return tr.currentId === null ? tr : { ...tr, currentId: null };
+  if (
+    det.category === "machinery" &&
+    (det.machineCondition === "normal" || det.machineCondition === "unavailable")
+  ) {
+    return tr.currentId === null ? tr : { ...tr, currentId: null };
+  }
   const category = det.category;
   const current = tr.currentId === null ? undefined : tr.alerts.find((a) => a.id === tr.currentId);
   const continuing = current !== undefined && current.category === category;
@@ -115,7 +142,14 @@ export function applyDetection(
     const durationMs = det.durationMs ?? now - onsetAt;
     const sev =
       computeSeverity(
-        { category, confidence: det.confidence, persistenceMs: durationMs, repeats: count, intensityDb: det.intensityDb },
+        {
+          category,
+          confidence: det.confidence,
+          persistenceMs: durationMs,
+          repeats: count,
+          intensityDb: det.intensityDb,
+          machineCondition: det.machineCondition,
+        },
         rules,
       ) ?? grouped.severity;
     const next: Alert = {
@@ -127,6 +161,7 @@ export function applyDetection(
       azimuth: det.azimuth ?? grouped.azimuth,
       confidence: det.confidence ?? grouped.confidence,
       intensityDb: det.intensityDb ?? grouped.intensityDb,
+      scoresCalibrated: det.scoresCalibrated ?? grouped.scoresCalibrated ?? null,
       severity: RANK[sev] > RANK[grouped.severity] ? sev : grouped.severity,
     };
     // An escalation after acknowledgement must be seen again.
@@ -140,7 +175,14 @@ export function applyDetection(
 
   const durationMs = det.durationMs ?? 0;
   const severity = computeSeverity(
-    { category, confidence: det.confidence, persistenceMs: durationMs, repeats: 1, intensityDb: det.intensityDb },
+    {
+      category,
+      confidence: det.confidence,
+      persistenceMs: durationMs,
+      repeats: 1,
+      intensityDb: det.intensityDb,
+      machineCondition: det.machineCondition,
+    },
     rules,
   );
   if (severity === null) return { ...tr, currentId: null };
@@ -157,6 +199,7 @@ export function applyDetection(
     confidence: det.confidence,
     intensityDb: det.intensityDb,
     durationMs,
+    scoresCalibrated: det.scoresCalibrated ?? null,
     acknowledged: false,
     dismissed: false,
   };

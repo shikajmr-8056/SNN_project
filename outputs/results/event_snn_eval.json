@@ -1,0 +1,299 @@
+{
+  "trained_at": "2026-12-13T12:39:42Z",
+  "class_names": [
+    "alarm",
+    "siren",
+    "machinery",
+    "impact",
+    "background"
+  ],
+  "preprocessing": {
+    "sample_rate": 16000,
+    "clip_samples": 32000,
+    "n_mfcc": 13,
+    "n_fft": 1024,
+    "hop_length": 256,
+    "steps_per_frame": 1
+  },
+  "normalization": {
+    "mean": [
+      -358.8790283203125,
+      47.70402526855469,
+      -33.42916488647461,
+      6.565324783325195,
+      -6.38944149017334,
+      12.210351943969727,
+      0.7868853807449341,
+      4.328884124755859,
+      -4.725675582885742,
+      5.895297527313232,
+      4.217122554779053,
+      5.193847179412842,
+      -3.6981937885284424
+    ],
+    "std": [
+      239.51687622070312,
+      64.89336395263672,
+      67.31107330322266,
+      24.568950653076172,
+      22.0822696685791,
+      20.84343719482422,
+      15.674173355102539,
+      13.774245262145996,
+      16.251375198364258,
+      15.080060005187988,
+      16.385318756103516,
+      12.882084846496582,
+      10.872549057006836
+    ]
+  },
+  "model_config": {
+    "architecture": "LIFClassifier",
+    "input_size": 13,
+    "hidden_size": 128,
+    "output_size": 5,
+    "beta": 0.9
+  },
+  "decision_thresholds": {
+    "unknown_confidence_threshold": 0.35,
+    "unknown_margin_threshold": 0.15,
+    "scores_calibrated": false
+  },
+  "dataset": {
+    "manifest": "dataset\\manifests\\unified_manifest.csv",
+    "train_clips": 1488,
+    "val_clips": 273,
+    "test_clips": 238,
+    "train_source_groups": 550,
+    "val_source_groups": 117,
+    "test_source_groups": 117,
+    "train_class_counts": {
+      "alarm": 335,
+      "siren": 68,
+      "machinery": 352,
+      "impact": 113,
+      "background": 620
+    }
+  },
+  "evaluation": {
+    "val_accuracy": 0.6154,
+    "test_accuracy": 0.5924,
+    "test_confusion_matrix": [
+      [
+        0,
+        4,
+        0,
+        0,
+        8
+      ],
+      [
+        0,
+        7,
+        1,
+        0,
+        0
+      ],
+      [
+        0,
+        2,
+        52,
+        0,
+        14
+      ],
+      [
+        0,
+        0,
+        2,
+        6,
+        16
+      ],
+      [
+        0,
+        3,
+        44,
+        3,
+        76
+      ]
+    ],
+    "test_classification_report": {
+      "alarm": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1-score": 0.0,
+        "support": 12.0
+      },
+      "siren": {
+        "precision": 0.4375,
+        "recall": 0.875,
+        "f1-score": 0.5833333333333334,
+        "support": 8.0
+      },
+      "machinery": {
+        "precision": 0.5252525252525253,
+        "recall": 0.7647058823529411,
+        "f1-score": 0.6227544910179641,
+        "support": 68.0
+      },
+      "impact": {
+        "precision": 0.6666666666666666,
+        "recall": 0.25,
+        "f1-score": 0.36363636363636365,
+        "support": 24.0
+      },
+      "background": {
+        "precision": 0.6666666666666666,
+        "recall": 0.6031746031746031,
+        "f1-score": 0.6333333333333333,
+        "support": 126.0
+      },
+      "accuracy": 0.592436974789916,
+      "macro avg": {
+        "precision": 0.4592171717171717,
+        "recall": 0.4985760971055089,
+        "f1-score": 0.4406115042641989,
+        "support": 238.0
+      },
+      "weighted avg": {
+        "precision": 0.584946099651982,
+        "recall": 0.592436974789916,
+        "f1-score": 0.5695010285006763,
+        "support": 238.0
+      }
+    },
+    "false_emergency_rate_on_bg_and_machinery": 0.0258,
+    "unknown_gated_coverage": 0.9916,
+    "unknown_gated_accuracy": 0.5975
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 1.6078,
+      "val_accuracy": 0.5165
+    },
+    {
+      "epoch": 2,
+      "train_loss": 1.548,
+      "val_accuracy": 0.5238
+    },
+    {
+      "epoch": 3,
+      "train_loss": 1.4684,
+      "val_accuracy": 0.5238
+    },
+    {
+      "epoch": 4,
+      "train_loss": 1.4307,
+      "val_accuracy": 0.5458
+    },
+    {
+      "epoch": 5,
+      "train_loss": 1.4174,
+      "val_accuracy": 0.5275
+    },
+    {
+      "epoch": 6,
+      "train_loss": 1.3997,
+      "val_accuracy": 0.5934
+    },
+    {
+      "epoch": 7,
+      "train_loss": 1.3915,
+      "val_accuracy": 0.3883
+    },
+    {
+      "epoch": 8,
+      "train_loss": 1.3923,
+      "val_accuracy": 0.5788
+    },
+    {
+      "epoch": 9,
+      "train_loss": 1.391,
+      "val_accuracy": 0.5531
+    },
+    {
+      "epoch": 10,
+      "train_loss": 1.3737,
+      "val_accuracy": 0.5495
+    },
+    {
+      "epoch": 11,
+      "train_loss": 1.3758,
+      "val_accuracy": 0.5934
+    },
+    {
+      "epoch": 12,
+      "train_loss": 1.3823,
+      "val_accuracy": 0.6117
+    },
+    {
+      "epoch": 13,
+      "train_loss": 1.3698,
+      "val_accuracy": 0.5531
+    },
+    {
+      "epoch": 14,
+      "train_loss": 1.3775,
+      "val_accuracy": 0.5824
+    },
+    {
+      "epoch": 15,
+      "train_loss": 1.3756,
+      "val_accuracy": 0.5714
+    },
+    {
+      "epoch": 16,
+      "train_loss": 1.3449,
+      "val_accuracy": 0.5824
+    },
+    {
+      "epoch": 17,
+      "train_loss": 1.3607,
+      "val_accuracy": 0.5788
+    },
+    {
+      "epoch": 18,
+      "train_loss": 1.3563,
+      "val_accuracy": 0.5678
+    },
+    {
+      "epoch": 19,
+      "train_loss": 1.3599,
+      "val_accuracy": 0.5824
+    },
+    {
+      "epoch": 20,
+      "train_loss": 1.3655,
+      "val_accuracy": 0.5678
+    },
+    {
+      "epoch": 21,
+      "train_loss": 1.3662,
+      "val_accuracy": 0.5824
+    },
+    {
+      "epoch": 22,
+      "train_loss": 1.3634,
+      "val_accuracy": 0.5861
+    },
+    {
+      "epoch": 23,
+      "train_loss": 1.346,
+      "val_accuracy": 0.6154
+    },
+    {
+      "epoch": 24,
+      "train_loss": 1.358,
+      "val_accuracy": 0.6081
+    },
+    {
+      "epoch": 25,
+      "train_loss": 1.3468,
+      "val_accuracy": 0.6044
+    }
+  ],
+  "limitations": [
+    "Single-label per 2-second window; simultaneous events (e.g. alarm + machinery) are not separately decoded.",
+    "Alarm class relies primarily on ESC-50 clock_alarm plus 1 project alarm recording; not validated as a life-safety fire detector.",
+    "Raw spike-softmax scores are uncalibrated confidence scores."
+  ]
+}

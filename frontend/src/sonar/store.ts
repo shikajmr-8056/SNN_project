@@ -6,15 +6,18 @@ import { TRANSPORTS, type DataSource, type LinkPhase } from "./link";
 import { live, resetLive, MAX_MICS } from "./live";
 import { SimulatorSource } from "./simulator";
 import { isThemeId, type ThemeId } from "./themes";
-import { backendMessage, type Category, type Detection } from "./types";
+import { backendMessage, type Category, type Detection, type MonitoringMode } from "./types";
 
 export type LinkState = "offline" | "connecting" | "live" | "sim";
 
 export interface Settings {
   transport: string;
   address: string;
+  serialPort: string;
   serialBaud: number;
   micDeviceId: string;
+  monitoringMode: MonitoringMode;
+  machineType: string;
   /** Degrees added to backend azimuths so 0° matches the physical front. */
   frontOffset: number;
   sensitivity: number;
@@ -37,12 +40,19 @@ export interface Metrics {
 }
 
 export interface DeviceStatus {
+  audioSource: string | null;
   device: string | null;
   channels: number | null;
   sampleRate: number | null;
   model: string | null;
   latencyMs: number | null;
   firmware: string | null;
+  hardwareConnected: boolean | null;
+  modelReady: boolean | null;
+  monitoringMode: MonitoringMode | null;
+  supportedMachineTypes: string[];
+  machineProfiles: Record<string, string>;
+  machineType: string | null;
 }
 
 export interface TermLine {
@@ -71,10 +81,13 @@ export interface SonarState {
 }
 
 const DEFAULT_SETTINGS: Settings = {
-  transport: "websocket",
+  transport: "mic",
   address: "ws://localhost:8765",
+  serialPort: "",
   serialBaud: 115200,
   micDeviceId: "",
+  monitoringMode: "alarm_siren",
+  machineType: "pump",
   frontOffset: 0,
   sensitivity: 1,
   unknownBelow: 0,
@@ -217,6 +230,17 @@ export function ingest(raw: unknown): void {
       intensityDb: m.intensity_db ?? null,
       durationMs: m.duration_ms ?? null,
       spikeRate: m.spike_rate ?? null,
+      displayLabel: m.display_label ?? null,
+      machineType: m.machine_type ?? null,
+      machineCondition: m.machine_condition ?? null,
+      anomalyScore: m.anomaly_score ?? null,
+      anomalyThreshold: m.anomaly_threshold ?? null,
+      alertState: m.alert_state ?? null,
+      alertActive: m.alert_active ?? null,
+      hardwareConnected: m.hardware_connected ?? null,
+      modelReady: m.model_ready ?? null,
+      scoresCalibrated: m.scores_calibrated ?? null,
+      reason: m.reason ?? null,
       at: Date.now(),
     };
     const onset = live.category !== category;
@@ -235,11 +259,15 @@ export function ingest(raw: unknown): void {
     }
     detectionAt = now;
     const before = state.tracker;
-    const tracker = applyDetection(before, det, Date.now(), s.rules);
+    let tracker = applyDetection(before, det, Date.now(), s.rules);
+    if (det.alertState === "resolved" && tracker.currentId !== null) {
+      tracker = { ...tracker, currentId: null };
+    }
     set({ detection: det, tracker });
     if (onset && category !== "silence") {
       const where = azimuth === null ? "DIRECTION UNAVAILABLE" : `AZ ${formatAzimuth(azimuth)} ${directionLabel(azimuth)}`;
-      log(`${CATEGORY_META[category].headline} // ${where}`, "evt");
+      const headline = det.displayLabel ? det.displayLabel.toUpperCase() : CATEGORY_META[category].headline;
+      log(`${headline} // ${where}`, "evt");
     }
     const cur = tracker.alerts.find((a) => a.id === tracker.currentId);
     const prev = before.alerts.find((a) => a.id === tracker.currentId);
@@ -251,12 +279,19 @@ export function ingest(raw: unknown): void {
     live.sampleRate = m.sample_rate ?? null;
     set({
       status: {
+        audioSource: m.audio_source ?? null,
         device: m.device ?? null,
         channels: m.channels ?? null,
         sampleRate: m.sample_rate ?? null,
         model: m.model ?? null,
         latencyMs: m.latency_ms ?? null,
         firmware: m.firmware ?? null,
+        hardwareConnected: m.hardware_connected ?? null,
+        modelReady: m.model_ready ?? null,
+        monitoringMode: m.monitoring_mode === "machine" ? "machine" : m.monitoring_mode === "alarm_siren" ? "alarm_siren" : null,
+        supportedMachineTypes: m.supported_machine_types ?? [],
+        machineProfiles: m.machine_profiles ?? {},
+        machineType: m.machine_type ?? null,
       },
     });
     return;
@@ -319,19 +354,32 @@ export function connect(): void {
   const s = state.settings;
   const t = TRANSPORTS.find((x) => x.id === s.transport) ?? TRANSPORTS[0];
   if (!t) return;
+  if (t.id === "mic") {
+    try {
+      const u = new URL(s.address);
+      const origin = `${u.protocol === "wss:" ? "https:" : "http:"}//${u.host}`;
+      void fetch(`${origin}/api/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ monitoring_mode: s.monitoringMode, machine_type: s.machineType }),
+      }).catch(() => undefined);
+    } catch {
+      /* invalid URL handled by DataSource */
+    }
+  }
   const target =
     t.id === "serial"
-      ? String(s.serialBaud)
+      ? `${s.serialPort}|${s.serialBaud}`
       : t.id === "mic"
         ? s.micDeviceId
         : s.address;
   const label =
     t.id === "serial"
-      ? `${t.label} ${s.serialBaud}`
+      ? `${t.label} ${s.serialPort || "UNSELECTED"} @ ${s.serialBaud}`
       : t.id === "mic"
         ? `${t.label}${s.micDeviceId ? "" : " DEFAULT"}`
         : `${t.label} ${s.address}`;
-  open(t.create(target), "live", label);
+  open(t.create(target, s.address), "live", label);
 }
 export function startSimulation(): void {
   open(new SimulatorSource(), "sim", "SIMULATOR");
@@ -377,12 +425,32 @@ export function initStore(): void {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
       const p = JSON.parse(saved) as Partial<Settings>;
+      const mergedCriticalCats = (p.rules?.critical?.categories ?? DEFAULT_RULES.critical.categories).filter((c) =>
+        (["alarm", "siren", "machinery", "unknown"] as string[]).includes(c),
+      );
       set({
         settings: {
           ...DEFAULT_SETTINGS,
           ...p,
+          transport: TRANSPORTS.some((t) => t.id === p.transport) ? (p.transport as string) : DEFAULT_SETTINGS.transport,
+          monitoringMode: p.monitoringMode === "machine" ? "machine" : "alarm_siren",
+          machineType: typeof p.machineType === "string" && p.machineType ? p.machineType : DEFAULT_SETTINGS.machineType,
           theme: isThemeId(p.theme) ? p.theme : DEFAULT_SETTINGS.theme,
-          rules: { ...DEFAULT_RULES, ...p.rules, base: { ...DEFAULT_RULES.base, ...p.rules?.base }, critical: { ...DEFAULT_RULES.critical, ...p.rules?.critical } },
+          rules: {
+            ...DEFAULT_RULES,
+            ...p.rules,
+            base: {
+              alarm: p.rules?.base?.alarm ?? DEFAULT_RULES.base.alarm,
+              siren: p.rules?.base?.siren ?? DEFAULT_RULES.base.siren,
+              machinery: p.rules?.base?.machinery ?? DEFAULT_RULES.base.machinery,
+              unknown: p.rules?.base?.unknown ?? DEFAULT_RULES.base.unknown,
+            },
+            critical: {
+              ...DEFAULT_RULES.critical,
+              ...p.rules?.critical,
+              categories: mergedCriticalCats,
+            },
+          },
         },
       });
     }

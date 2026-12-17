@@ -59,6 +59,7 @@ hardware/firmware/**/build/
 *.hex
 
 # Datasets & computed arrays (keep manifests and READMEs tracked)
+dataset/external/
 dataset/raw/**/*.wav
 dataset/raw/**/*.mp3
 dataset/raw/**/*.flac
@@ -67,6 +68,8 @@ dataset/raw/**/*.m4a
 dataset/raw/**/*.aac
 dataset/processed/**/*.wav
 dataset/processed/**/*.mp3
+dataset/archive/**/*.wav
+dataset/archive/**/*.mp3
 dataset/processed/**/*.npy
 dataset/processed/**/*.npz
 dataset/features/**/*.npy
