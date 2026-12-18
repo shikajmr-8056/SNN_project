@@ -1,0 +1,357 @@
+{
+  "generated_at": "2026-12-18T09:36:57Z",
+  "dataset_splits": {
+    "train_clean_clips": 2440,
+    "train_augmented_total": 6029,
+    "val_clips": 514,
+    "test_clips": 491,
+    "test_source_groups": 287
+  },
+  "models": {
+    "1_baseline_snn_old": {
+      "accuracy": 0.9084,
+      "macro_f1": 0.8179,
+      "ece": 0.0354,
+      "confusion_matrix": [
+        [
+          28,
+          15,
+          5
+        ],
+        [
+          7,
+          95,
+          12
+        ],
+        [
+          3,
+          3,
+          323
+        ]
+      ],
+      "classification_report": {
+        "alarm": {
+          "precision": 0.7368421052631579,
+          "recall": 0.5833333333333334,
+          "f1-score": 0.6511627906976745,
+          "support": 48.0
+        },
+        "siren": {
+          "precision": 0.8407079646017699,
+          "recall": 0.8333333333333334,
+          "f1-score": 0.8370044052863436,
+          "support": 114.0
+        },
+        "background": {
+          "precision": 0.95,
+          "recall": 0.9817629179331308,
+          "f1-score": 0.9656203288490284,
+          "support": 329.0
+        },
+        "accuracy": 0.9083503054989817,
+        "macro avg": {
+          "precision": 0.842516689954976,
+          "recall": 0.7994765281999325,
+          "f1-score": 0.8179291749443488,
+          "support": 491.0
+        },
+        "weighted avg": {
+          "precision": 0.9037864134770537,
+          "recall": 0.9083503054989817,
+          "f1-score": 0.9050171167972746,
+          "support": 491.0
+        }
+      },
+      "alarm_recall": 0.5833,
+      "siren_recall": 0.8333,
+      "background_recall": 0.9818,
+      "alarm_missed": 20,
+      "alarm_total": 48,
+      "siren_missed": 19,
+      "siren_total": 114,
+      "raw_false_emergency_on_background": 6,
+      "raw_false_emergency_rate_bg": 0.0182,
+      "gated_false_emergency_on_background": 6,
+      "gated_false_emergency_rate_bg": 0.0182,
+      "unknown_gate": {
+        "confidence_threshold": 0.35,
+        "margin_threshold": 0.04,
+        "accepted_coverage": 0.9959,
+        "accepted_accuracy": 0.91
+      },
+      "latency_ms_cpu": 16.07
+    },
+    "2_distilled_augmented_snn": {
+      "accuracy": 0.9063,
+      "macro_f1": 0.8263,
+      "ece": 0.0284,
+      "confusion_matrix": [
+        [
+          32,
+          10,
+          6
+        ],
+        [
+          10,
+          90,
+          14
+        ],
+        [
+          3,
+          3,
+          323
+        ]
+      ],
+      "classification_report": {
+        "alarm": {
+          "precision": 0.7111111111111111,
+          "recall": 0.6666666666666666,
+          "f1-score": 0.6881720430107527,
+          "support": 48.0
+        },
+        "siren": {
+          "precision": 0.8737864077669902,
+          "recall": 0.7894736842105263,
+          "f1-score": 0.8294930875576036,
+          "support": 114.0
+        },
+        "background": {
+          "precision": 0.9416909620991254,
+          "recall": 0.9817629179331308,
+          "f1-score": 0.9613095238095238,
+          "support": 329.0
+        },
+        "accuracy": 0.9063136456211812,
+        "macro avg": {
+          "precision": 0.8421961603257423,
+          "recall": 0.8126344229367746,
+          "f1-score": 0.8263248847926268,
+          "support": 491.0
+        },
+        "weighted avg": {
+          "precision": 0.9033835241331618,
+          "recall": 0.9063136456211812,
+          "f1-score": 0.9040026545405627,
+          "support": 491.0
+        }
+      },
+      "alarm_recall": 0.6667,
+      "siren_recall": 0.7895,
+      "background_recall": 0.9818,
+      "alarm_missed": 16,
+      "alarm_total": 48,
+      "siren_missed": 24,
+      "siren_total": 114,
+      "raw_false_emergency_on_background": 6,
+      "raw_false_emergency_rate_bg": 0.0182,
+      "gated_false_emergency_on_background": 6,
+      "gated_false_emergency_rate_bg": 0.0182,
+      "unknown_gate": {
+        "confidence_threshold": 0.38,
+        "margin_threshold": 0.04,
+        "accepted_coverage": 0.9776,
+        "accepted_accuracy": 0.9229
+      },
+      "latency_ms_cpu": 16.07
+    },
+    "3_yamnet_only_reference": {
+      "accuracy": 0.9226,
+      "macro_f1": 0.8548,
+      "ece": 0.0216,
+      "confusion_matrix": [
+        [
+          36,
+          9,
+          3
+        ],
+        [
+          9,
+          101,
+          4
+        ],
+        [
+          8,
+          5,
+          316
+        ]
+      ],
+      "classification_report": {
+        "alarm": {
+          "precision": 0.6792452830188679,
+          "recall": 0.75,
+          "f1-score": 0.7128712871287128,
+          "support": 48.0
+        },
+        "siren": {
+          "precision": 0.8782608695652174,
+          "recall": 0.8859649122807017,
+          "f1-score": 0.8820960698689956,
+          "support": 114.0
+        },
+        "background": {
+          "precision": 0.978328173374613,
+          "recall": 0.9604863221884499,
+          "f1-score": 0.9693251533742331,
+          "support": 329.0
+        },
+        "accuracy": 0.9226069246435845,
+        "macro avg": {
+          "precision": 0.8452781086528995,
+          "recall": 0.8654837448230506,
+          "f1-score": 0.8547641701239804,
+          "support": 491.0
+        },
+        "weighted avg": {
+          "precision": 0.9258563783209535,
+          "recall": 0.9226069246435845,
+          "f1-score": 0.9240015258805833,
+          "support": 491.0
+        }
+      },
+      "alarm_recall": 0.75,
+      "siren_recall": 0.886,
+      "background_recall": 0.9605,
+      "alarm_missed": 12,
+      "alarm_total": 48,
+      "siren_missed": 13,
+      "siren_total": 114,
+      "raw_false_emergency_on_background": 13,
+      "raw_false_emergency_rate_bg": 0.0395,
+      "gated_false_emergency_on_background": 10,
+      "gated_false_emergency_rate_bg": 0.0304,
+      "unknown_gate": {
+        "confidence_threshold": 0.55,
+        "margin_threshold": 0.04,
+        "accepted_coverage": 0.9776,
+        "accepted_accuracy": 0.9354
+      },
+      "latency_ms_cpu": 13.79
+    },
+    "4_hybrid_yamnet_plus_snn_calibrated": {
+      "accuracy": 0.9328,
+      "macro_f1": 0.8616,
+      "ece": 0.0212,
+      "confusion_matrix": [
+        [
+          32,
+          11,
+          5
+        ],
+        [
+          6,
+          101,
+          7
+        ],
+        [
+          3,
+          1,
+          325
+        ]
+      ],
+      "classification_report": {
+        "alarm": {
+          "precision": 0.7804878048780488,
+          "recall": 0.6666666666666666,
+          "f1-score": 0.7191011235955056,
+          "support": 48.0
+        },
+        "siren": {
+          "precision": 0.8938053097345132,
+          "recall": 0.8859649122807017,
+          "f1-score": 0.8898678414096917,
+          "support": 114.0
+        },
+        "background": {
+          "precision": 0.9643916913946587,
+          "recall": 0.9878419452887538,
+          "f1-score": 0.975975975975976,
+          "support": 329.0
+        },
+        "accuracy": 0.9327902240325866,
+        "macro avg": {
+          "precision": 0.879561602002407,
+          "recall": 0.8468245080787073,
+          "f1-score": 0.8616483136603911,
+          "support": 491.0
+        },
+        "weighted avg": {
+          "precision": 0.9300246159118607,
+          "recall": 0.9327902240325866,
+          "f1-score": 0.9308714540720677,
+          "support": 491.0
+        }
+      },
+      "alarm_recall": 0.6667,
+      "siren_recall": 0.886,
+      "background_recall": 0.9878,
+      "alarm_missed": 16,
+      "alarm_total": 48,
+      "siren_missed": 13,
+      "siren_total": 114,
+      "raw_false_emergency_on_background": 4,
+      "raw_false_emergency_rate_bg": 0.0122,
+      "gated_false_emergency_on_background": 4,
+      "gated_false_emergency_rate_bg": 0.0122,
+      "unknown_gate": {
+        "confidence_threshold": 0.55,
+        "margin_threshold": 0.04,
+        "accepted_coverage": 0.9898,
+        "accepted_accuracy": 0.9383
+      },
+      "uncalibrated_test_ece": 0.0185,
+      "uncalibrated_val_ece": 0.0173,
+      "calibrated_val_ece": 0.0098,
+      "temperature": 0.966,
+      "mean_snn_blend_weight": 0.7461,
+      "latency_ms_cpu": 21.9
+    }
+  },
+  "pico_ambient_offline_check": {
+    "pico_quiet_com13": [
+      {
+        "rms_dbfs": -40.59,
+        "yamnet_top": "Outside, rural or natural",
+        "hybrid_pred": "alarm",
+        "hybrid_score": 0.6615
+      },
+      {
+        "rms_dbfs": -38.07,
+        "yamnet_top": "Animal",
+        "hybrid_pred": "alarm",
+        "hybrid_score": 0.9765
+      }
+    ],
+    "pico_ambient_room_com13": [
+      {
+        "rms_dbfs": -43.68,
+        "yamnet_top": "Music",
+        "hybrid_pred": "background",
+        "hybrid_score": 0.9661
+      },
+      {
+        "rms_dbfs": -40.87,
+        "yamnet_top": "Speech",
+        "hybrid_pred": "background",
+        "hybrid_score": 0.9084
+      },
+      {
+        "rms_dbfs": -41.41,
+        "yamnet_top": "Speech",
+        "hybrid_pred": "background",
+        "hybrid_score": 0.8685
+      },
+      {
+        "rms_dbfs": -40.36,
+        "yamnet_top": "Speech",
+        "hybrid_pred": "background",
+        "hybrid_score": 0.4725
+      },
+      {
+        "rms_dbfs": -42.82,
+        "yamnet_top": "Speech",
+        "hybrid_pred": "alarm",
+        "hybrid_score": 0.5069
+      }
+    ]
+  }
+}

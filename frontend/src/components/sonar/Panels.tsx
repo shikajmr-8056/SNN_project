@@ -6,7 +6,7 @@ import { DEFAULT_HARDWARE } from "@/sonar/hardware";
 import { TRANSPORTS } from "@/sonar/link";
 import {
   acknowledgeAlert, clearHistory, closeDetailModal, connect, disconnect, dismissAlert, openAlertDetails,
-  setDetailId, startSimulation, updateRules, updateSettings, useSonar,
+  setDetailId, updateRules, updateSettings, useSonar,
 } from "@/sonar/store";
 import { EVENT_CATEGORIES, type EventCategory, type Severity } from "@/sonar/types";
 import { MicMeters, Spectrum, Waveform } from "./Signal";
@@ -103,7 +103,11 @@ export function EventPanel() {
       ? (det.machineType ? `SUPPORTED MACHINE (${det.machineType.toUpperCase()}) — NO FAULT` : "NO FAULT DETECTED")
       : det.machineCondition === "abnormal"
         ? "WARNING — INSPECT MACHINE"
-        : "UNSUPPORTED OR UNKNOWN MACHINE"
+        : det.machineCondition === "inactive"
+          ? "MACHINE IDLE / LOW ACOUSTIC ENERGY"
+          : det.machineCondition === "unknown"
+            ? "SIGNAL UNCERTAIN OR UNRECOGNIZED"
+            : "UNSUPPORTED OR UNKNOWN MACHINE"
     : meta.note;
   const accentColor =
     isMach && det.machineCondition === "abnormal"
@@ -125,6 +129,17 @@ export function EventPanel() {
       </div>
       <Row label="SOUND:" value={meta.label + (det.thresholded ? " (BELOW THRESHOLD)" : "")} />
       {det.confidence !== null && !silent && <Row label={scoreLabel} value={pct(det.confidence)} />}
+      {!silent && (
+        <Row
+          label="DIRECTION:"
+          value={
+            det.azimuth === null
+              ? "UNAVAILABLE"
+              : `${formatAzimuth(det.azimuth)} ${directionLabel(det.azimuth)}${det.uncertainty !== null ? ` (±${det.uncertainty.toFixed(0)}°)` : ""}`
+          }
+        />
+      )}
+      {det.locQuality !== null && !silent && <Row label="LOC CONFIDENCE:" value={pct(det.locQuality)} />}
       {isMach && det.machineCondition && (
         <Row label="CONDITION:" value={det.machineCondition.toUpperCase()} />
       )}
@@ -165,9 +180,10 @@ export function HardwarePanel() {
   const [supportedMachines, setSupportedMachines] = useState<string[]>([]);
   const [machineProfiles, setMachineProfiles] = useState<Record<string, string>>({});
   const [serialPorts, setSerialPorts] = useState<SerialPortOption[]>([]);
-  const [picoStatusText, setPicoStatusText] = useState<string>("HARDWARE ASSEMBLED; PICO INTEGRATION/TESTING PENDING");
+  const picoConnected =
+    link === "live" && status?.audioSource === "pico_usb_cdc" && status?.hardwareConnected !== false;
   const transport = TRANSPORTS.find((t) => t.id === st.transport) ?? TRANSPORTS[0];
-  const linkText = { offline: "OFFLINE", connecting: detail ? `CONNECTING (${detail})` : "CONNECTING", live: "LINK OPEN", sim: "SIMULATION" }[link];
+  const linkText = { offline: "OFFLINE", connecting: detail ? `CONNECTING (${detail})` : "CONNECTING", live: "LINK OPEN" }[link];
 
   const refreshBackendControl = async () => {
     const origin = wsToHttpOrigin(st.address);
@@ -224,7 +240,6 @@ export function HardwarePanel() {
   };
 
   useEffect(() => {
-    if (st.transport !== "mic") return;
     void refreshBackendControl();
   }, [st.transport, st.address, link]);
 
@@ -234,19 +249,12 @@ export function HardwarePanel() {
     try {
       const res = await fetch(`${origin}/api/serial/ports`);
       if (!res.ok) {
-        setPicoStatusText("SERIAL PORT SCAN FAILED");
         return;
       }
-      const data = (await res.json()) as { ports?: SerialPortOption[]; status_text?: string; error?: string };
+      const data = (await res.json()) as { ports?: SerialPortOption[] };
       setSerialPorts(Array.isArray(data.ports) ? data.ports : []);
-      if (data.error) {
-        setPicoStatusText(data.error.toUpperCase());
-      } else if (data.status_text) {
-        setPicoStatusText(data.status_text.toUpperCase());
-      }
     } catch {
       setSerialPorts([]);
-      setPicoStatusText("HARDWARE ASSEMBLED; PICO INTEGRATION/TESTING PENDING (BACKEND OFFLINE FOR PORT SCAN)");
     }
   };
 
@@ -293,7 +301,7 @@ export function HardwarePanel() {
   };
 
   return (
-    <Panel title="HARDWARE LINK" right={link === "live" ? "●" : link === "sim" ? "◐" : "○"}>
+    <Panel title="HARDWARE LINK" right={link === "live" ? "●" : "○"}>
       <Row label="STATE:" value={<span className={link === "offline" ? "muted" : "hi"}>{linkText}</span>} />
       {TRANSPORTS.length > 1 && (
         <div className="chips">
@@ -304,7 +312,10 @@ export function HardwarePanel() {
       )}
       {st.transport === "serial" ? (
         <>
-          <Row label="PICO STATUS:" value={<span className="muted">{picoStatusText}</span>} />
+          <Row
+            label="PICO STATUS:"
+            value={<span className={picoConnected ? "hi" : "muted"}>{picoConnected ? "CONNECTED" : "NOT CONNECTED"}</span>}
+          />
           <div className="field-row">
             <select
               className="field"
@@ -353,62 +364,57 @@ export function HardwarePanel() {
             </select>
             <button type="button" className="btn field-btn" onClick={() => void refreshMics(true)}>SCAN</button>
           </div>
-          <Row
-            label="SELECT MONITORING MODE"
-            value={<span className="muted">{st.monitoringMode === "machine" ? "MODE 2" : "MODE 1"}</span>}
-          />
-          <div className="chips" style={{ marginBottom: "0.45rem" }}>
-            <button
-              type="button"
-              className={`chip ${st.monitoringMode === "alarm_siren" ? "on" : ""}`}
-              onClick={() => selectMonitoringMode("alarm_siren")}
-            >
-              ALARM &amp; SIREN PRIORITY
-            </button>
-            <button
-              type="button"
-              className={`chip ${st.monitoringMode === "machine" ? "on" : ""}`}
-              onClick={() => selectMonitoringMode("machine")}
-            >
-              MACHINE MONITORING
-            </button>
-          </div>
-          {st.monitoringMode === "machine" && (
-            supportedMachines.length > 0 ? (
-              <select
-                className="field"
-                aria-label="Supported machine type"
-                value={supportedMachines.includes(st.machineType) ? st.machineType : supportedMachines[0]}
-                onChange={(e) => selectMachineType(e.target.value)}
-              >
-                {supportedMachines.map((m) => {
-                  const ps = machineProfiles[m];
-                  const tag = ps === "experimental" ? "SNN · EXPERIMENTAL" : ps === "legacy_ae" ? "LEGACY AE" : "SNN";
-                  return (
-                    <option key={m} value={m}>
-                      MACHINE: {m.toUpperCase()} ({tag})
-                    </option>
-                  );
-                })}
-              </select>
-            ) : (
-              <p className="note" style={{ marginBottom: "0.45rem" }}>
-                NO VALIDATED MACHINE MODELS AVAILABLE FROM BACKEND.
-              </p>
-            )
-          )}
         </>
+      )}
+      <Row
+        label="SELECT MONITORING MODE"
+        value={<span className="muted">{st.monitoringMode === "machine" ? "MODE 2" : "MODE 1"}</span>}
+      />
+      <div className="chips" style={{ marginBottom: "0.45rem" }}>
+        <button
+          type="button"
+          className={`chip ${st.monitoringMode === "alarm_siren" ? "on" : ""}`}
+          onClick={() => selectMonitoringMode("alarm_siren")}
+        >
+          ALARM &amp; SIREN PRIORITY
+        </button>
+        <button
+          type="button"
+          className={`chip ${st.monitoringMode === "machine" ? "on" : ""}`}
+          onClick={() => selectMonitoringMode("machine")}
+        >
+          MACHINE MONITORING
+        </button>
+      </div>
+      {st.monitoringMode === "machine" && (
+        supportedMachines.length > 0 ? (
+          <select
+            className="field"
+            aria-label="Supported machine type"
+            value={supportedMachines.includes(st.machineType) ? st.machineType : supportedMachines[0]}
+            onChange={(e) => selectMachineType(e.target.value)}
+          >
+            {supportedMachines.map((m) => {
+              const ps = machineProfiles[m];
+              const tag = ps === "experimental" ? "SNN · EXPERIMENTAL" : ps === "legacy_ae" ? "LEGACY AE" : "SNN";
+              return (
+                <option key={m} value={m}>
+                  MACHINE: {m.toUpperCase()} ({tag})
+                </option>
+              );
+            })}
+          </select>
+        ) : (
+          <p className="note" style={{ marginBottom: "0.45rem" }}>
+            NO VALIDATED MACHINE MODELS AVAILABLE FROM BACKEND.
+          </p>
+        )
       )}
       <div className="btn-row" style={{ marginBottom: "0.65rem" }}>
         {link === "live" || link === "connecting" ? (
           <button type="button" className="btn on" onClick={disconnect}>DISCONNECT</button>
         ) : (
           <button type="button" className="btn" onClick={connect}>CONNECT</button>
-        )}
-        {link === "sim" ? (
-          <button type="button" className="btn on" onClick={disconnect}>STOP SIMULATION</button>
-        ) : (
-          <button type="button" className="btn" onClick={startSimulation}>SIMULATE</button>
         )}
       </div>
       <Slider label="FRONT CALIBRATION" display={`${st.frontOffset > 0 ? "+" : ""}${st.frontOffset}°`} min={-180} max={180} step={1} value={st.frontOffset} onChange={(v) => updateSettings({ frontOffset: v })} />
@@ -446,7 +452,7 @@ export function Terminal() {
     if (el) el.scrollTop = el.scrollHeight;
   }, [lines]);
   return (
-    <Panel title="SYSTEM TERMINAL" right={link === "offline" ? "OFFLINE" : link === "sim" ? "SIMULATION" : "ONLINE"} className="terminal">
+    <Panel title="SYSTEM TERMINAL" right={link === "offline" ? "OFFLINE" : "ONLINE"} className="terminal">
       <div ref={body} aria-live="off">
         {lines.map((l) => (
           <div key={l.id} className={l.kind === "cmd" ? "t-cmd" : l.kind === "evt" ? "t-evt" : ""}>{l.kind === "cmd" ? `> ${l.text}` : l.text}</div>
@@ -497,8 +503,14 @@ function AlertFields({ a }: { a: Alert }) {
     <>
       <Row label="EVENT:" value={getCategoryMeta(a.category).label} />
       <Row label="SEVERITY:" value={<span className={`sev-${a.severity}`} style={{ animation: "none" }}>{a.severity}</span>} />
-      <Row label="AZIMUTH:" value={a.azimuth === null ? "UNAVAILABLE" : formatAzimuth(a.azimuth)} />
-      {a.azimuth !== null && <Row label="DIRECTION:" value={directionLabel(a.azimuth)} />}
+      <Row
+        label="HIST. AZIMUTH:"
+        value={
+          (a.lastAzimuth ?? a.azimuth) === null
+            ? "UNAVAILABLE"
+            : `${formatAzimuth((a.lastAzimuth ?? a.azimuth)!)} (${directionLabel((a.lastAzimuth ?? a.azimuth)!)})`
+        }
+      />
       {a.confidence !== null && (
         <Row label={a.scoresCalibrated === false ? "SCORE (UNCALIBRATED):" : "CONFIDENCE:"} value={pct(a.confidence)} />
       )}
@@ -586,12 +598,14 @@ export function AlertsPanel() {
           </div>
           <div className="events-list">
             {shown.length === 0 && <p className="note">{alerts.length ? "NO EVENTS MATCH THESE FILTERS." : "NO EVENTS RECORDED THIS SESSION."}</p>}
-            {shown.slice(0, 40).map((a) => (
+            {shown.slice(0, 40).map((a) => {
+              const histAz = a.lastAzimuth ?? a.azimuth;
+              return (
               <div key={a.id} style={evt(getCategoryMeta(a.category).color)}>
                 <button type="button" className={`evt-item ${a.acknowledged ? "acked" : ""}`} aria-expanded={detailId === a.id} onClick={() => setDetailId(detailId === a.id ? null : a.id)}>
                   <span className="muted">{clock(a.lastSeen)}</span>
                   <span style={{ color: "var(--evt)" }}>{getCategoryMeta(a.category).label}{a.count > 1 ? ` ×${a.count}` : ""}</span>
-                  <span>{a.azimuth === null ? "---" : formatAzimuth(a.azimuth)}</span>
+                  <span>{histAz === null ? "---" : formatAzimuth(histAz)}</span>
                   <span className={`sev sev-${a.severity}`}>{a.severity === "warning" ? "WARN" : a.severity === "critical" ? "CRIT" : "INFO"}</span>
                 </button>
                 {detailId === a.id && (
@@ -606,7 +620,8 @@ export function AlertsPanel() {
                   </div>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
           <div className="btn-row" style={{ marginTop: "0.45rem" }}>
             <button type="button" className="btn" disabled={alerts.length === 0} onClick={clearHistory}>CLEAR HISTORY</button>
@@ -639,7 +654,7 @@ export function AlertNotice() {
         </div>
         <div className="alert-stat">
           <span className="lbl">DIRECTION</span>
-          <span className="val">{a.azimuth === null ? "UNAVAILABLE" : directionLabel(a.azimuth)}</span>
+          <span className="val">{det.azimuth === null ? "UNAVAILABLE" : `${formatAzimuth(det.azimuth)} ${directionLabel(det.azimuth)}`}</span>
         </div>
         <div className="alert-stat">
           <span className="lbl">{a.scoresCalibrated === false ? "SCORE (UNCAL.)" : "CONFIDENCE"}</span>

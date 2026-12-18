@@ -100,4 +100,12 @@ describe("alert grouping", () => {
     expect(meta.label).toContain("IMPACT");
     expect(meta.headline).toContain("IMPACT");
   });
+
+  it("clears active alert direction immediately when current azimuth becomes unavailable while preserving lastAzimuth for history", () => {
+    let t = applyDetection(EMPTY_TRACKER, det({ azimuth: 270 }), 1000, DEFAULT_RULES);
+    expect(t.alerts[0]?.azimuth).toBe(270);
+    t = applyDetection(t, det({ azimuth: null }), 1500, DEFAULT_RULES);
+    expect(t.alerts[0]?.azimuth).toBeNull();
+    expect(t.alerts[0]?.lastAzimuth).toBe(270);
+  });
 });

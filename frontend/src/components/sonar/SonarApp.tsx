@@ -4,7 +4,7 @@ import { DEFAULT_HARDWARE } from "@/sonar/hardware";
 import { SonarScene, type ViewName } from "@/sonar/scene/SonarScene";
 import { getState, initStore, setPanelsHidden, shutdownStore, updateSettings, useSonar } from "@/sonar/store";
 import { getTheme, THEME_LIST } from "@/sonar/themes";
-import { AlertNotice, AlertsPanel, EventDetailsModal, EventLabelContent, EventPanel, HardwarePanel, MetricsPanel, SpectrumPanel, Terminal } from "./Panels";
+import { AlertNotice, AlertsPanel, EventDetailsModal, EventPanel, HardwarePanel, MetricsPanel, SpectrumPanel, Terminal } from "./Panels";
 
 const VIEW_BUTTONS: { id: ViewName; label: string }[] = [
   { id: "perspective", label: "PERSPECTIVE" },
@@ -15,7 +15,6 @@ const SIDE_INSET_PX = 320;
 
 export default function SonarApp() {
   const canvasHost = useRef<HTMLDivElement>(null);
-  const label = useRef<HTMLDivElement>(null);
   const scene = useRef<SonarScene | null>(null);
   const themePickerRef = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -34,7 +33,7 @@ export default function SonarApp() {
   useEffect(() => {
     if (!canvasHost.current) return;
     initStore();
-    const s = new SonarScene(canvasHost.current, label.current, DEFAULT_HARDWARE, getState().settings.theme);
+    const s = new SonarScene(canvasHost.current, null, DEFAULT_HARDWARE, getState().settings.theme);
     scene.current = s;
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => {
@@ -87,8 +86,7 @@ export default function SonarApp() {
   }, [hidden]);
 
   const status =
-    link === "sim" ? { dot: "dot-sim", text: "SIMULATION — SYNTHETIC DATA, NOT HARDWARE" }
-    : link === "live" ? (
+    link === "live" ? (
       det?.hardwareConnected === false
         ? { dot: "dot-off", text: "MONITORING UNAVAILABLE — AUDIO DISCONNECTED" }
         : det?.modelReady === false
@@ -139,7 +137,6 @@ export default function SonarApp() {
           <div className="scanner-id-right">{DEFAULT_HARDWARE.illustrative ? "GEOMETRY: ILLUSTRATIVE" : "GEOMETRY: MEASURED"}</div>
         </div>
 
-        <div ref={label} className="event-label"><EventLabelContent /></div>
         <AlertNotice />
         <EventDetailsModal />
 

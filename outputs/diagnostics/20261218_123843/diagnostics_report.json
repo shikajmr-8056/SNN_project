@@ -1,0 +1,155 @@
+{
+  "captured_at": "2026-12-18T07:08:55Z",
+  "port": "COM13",
+  "baudrate": 921600,
+  "capture_window_sec": 10.011,
+  "raw_bytes_received": 1294336,
+  "packets_decoded": 625,
+  "sample_rate_hz": 16000,
+  "channels": 4,
+  "frames_decoded": 160000,
+  "effective_sample_rate_hz": 15982.6,
+  "measured_throughput_kb_per_sec": 126.26,
+  "crc_errors": 0,
+  "sync_losses": 0,
+  "bad_headers": 0,
+  "dropped_packets": 0,
+  "packet_flags": {
+    "dma_drop_pkts": 0,
+    "clip_m1_pkts": 0,
+    "clip_m2_pkts": 0,
+    "clip_m3_pkts": 0,
+    "clip_m4_pkts": 0
+  },
+  "exports": {
+    "interleaved_wav": "outputs\\diagnostics\\20261218_123843\\raw_4ch_interleaved.wav",
+    "mono_wavs": [
+      "outputs\\diagnostics\\20261218_123843\\mic1_ch0.wav",
+      "outputs\\diagnostics\\20261218_123843\\mic2_ch1.wav",
+      "outputs\\diagnostics\\20261218_123843\\mic3_ch2.wav",
+      "outputs\\diagnostics\\20261218_123843\\mic4_ch3.wav"
+    ],
+    "waveform_plot": "outputs\\diagnostics\\20261218_123843\\waveforms_4ch.png",
+    "spectrum_plot": "outputs\\diagnostics\\20261218_123843\\spectra_4ch.png"
+  },
+  "channel_stats": [
+    {
+      "channel": 0,
+      "label": "MIC 1 (ch0)",
+      "dc_offset_int16": -1.74,
+      "dc_offset_norm": -5e-05,
+      "rms_raw_norm": 0.00389,
+      "rms_ac_norm": 0.00389,
+      "rms_ac_dbfs": -48.2,
+      "peak_abs_int16": 577,
+      "clipped_samples": 0,
+      "zero_sample_fraction": 0.0032,
+      "unique_vals_in_first_1s": 515,
+      "dominant_hz_raw_hann": 1.0,
+      "dominant_hz_ac_hann": 1.0,
+      "tail1024_peak_hz_without_dc_removal": 15.6,
+      "tail1024_peak_hz_with_dc_removal": 15.6
+    },
+    {
+      "channel": 1,
+      "label": "MIC 2 (ch1)",
+      "dc_offset_int16": -2.15,
+      "dc_offset_norm": -7e-05,
+      "rms_raw_norm": 0.00426,
+      "rms_ac_norm": 0.00426,
+      "rms_ac_dbfs": -47.41,
+      "peak_abs_int16": 537,
+      "clipped_samples": 0,
+      "zero_sample_fraction": 0.0032,
+      "unique_vals_in_first_1s": 649,
+      "dominant_hz_raw_hann": 1.0,
+      "dominant_hz_ac_hann": 1.0,
+      "tail1024_peak_hz_without_dc_removal": 1265.6,
+      "tail1024_peak_hz_with_dc_removal": 1265.6
+    },
+    {
+      "channel": 2,
+      "label": "MIC 3 (ch2)",
+      "dc_offset_int16": -9.1,
+      "dc_offset_norm": -0.00028,
+      "rms_raw_norm": 0.00936,
+      "rms_ac_norm": 0.00936,
+      "rms_ac_dbfs": -40.58,
+      "peak_abs_int16": 1106,
+      "clipped_samples": 0,
+      "zero_sample_fraction": 0.0023,
+      "unique_vals_in_first_1s": 632,
+      "dominant_hz_raw_hann": 0.75,
+      "dominant_hz_ac_hann": 0.75,
+      "tail1024_peak_hz_without_dc_removal": 15.6,
+      "tail1024_peak_hz_with_dc_removal": 1265.6
+    },
+    {
+      "channel": 3,
+      "label": "MIC 4 (ch3)",
+      "dc_offset_int16": 12.62,
+      "dc_offset_norm": 0.00039,
+      "rms_raw_norm": 0.02815,
+      "rms_ac_norm": 0.02815,
+      "rms_ac_dbfs": -31.01,
+      "peak_abs_int16": 3107,
+      "clipped_samples": 0,
+      "zero_sample_fraction": 0.0005,
+      "unique_vals_in_first_1s": 3152,
+      "dominant_hz_raw_hann": 1.25,
+      "dominant_hz_ac_hann": 1.25,
+      "tail1024_peak_hz_without_dc_removal": 15.6,
+      "tail1024_peak_hz_with_dc_removal": 15.6
+    }
+  ],
+  "pair_correlations": [
+    {
+      "pair": "ch0-ch1",
+      "lag0_pearson": 0.5408,
+      "max_abs_xcorr": -2.0,
+      "lag_at_max_samples": 0,
+      "lag_at_max_us": 0.0,
+      "duplicate_suspect": false
+    },
+    {
+      "pair": "ch0-ch2",
+      "lag0_pearson": 0.2449,
+      "max_abs_xcorr": -2.0,
+      "lag_at_max_samples": 0,
+      "lag_at_max_us": 0.0,
+      "duplicate_suspect": false
+    },
+    {
+      "pair": "ch0-ch3",
+      "lag0_pearson": 0.113,
+      "max_abs_xcorr": -2.0,
+      "lag_at_max_samples": 0,
+      "lag_at_max_us": 0.0,
+      "duplicate_suspect": false
+    },
+    {
+      "pair": "ch1-ch2",
+      "lag0_pearson": 0.0507,
+      "max_abs_xcorr": -2.0,
+      "lag_at_max_samples": 0,
+      "lag_at_max_us": 0.0,
+      "duplicate_suspect": false
+    },
+    {
+      "pair": "ch1-ch3",
+      "lag0_pearson": 0.0812,
+      "max_abs_xcorr": -2.0,
+      "lag_at_max_samples": 0,
+      "lag_at_max_us": 0.0,
+      "duplicate_suspect": false
+    },
+    {
+      "pair": "ch2-ch3",
+      "lag0_pearson": 0.1794,
+      "max_abs_xcorr": -2.0,
+      "lag_at_max_samples": 0,
+      "lag_at_max_us": 0.0,
+      "duplicate_suspect": false
+    }
+  ]
+}

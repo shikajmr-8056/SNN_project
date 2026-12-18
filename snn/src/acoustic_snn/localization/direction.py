@@ -39,6 +39,12 @@ def describe_direction(angle: float) -> str:
         return f"{angle:.1f}° — sound is coming from the CENTRE"
 
 
-def localize_multiple_sources(audio_channels: list, sample_rate: int, method: str = LOCALIZATION_METHOD):
-    """Placeholder for multi-source array localization (4-channel geometry not yet calibrated)."""
-    raise NotImplementedError("Multi-channel 360-degree array localization is not yet implemented.")
+def localize_multiple_sources(audio_channels: list | np.ndarray, sample_rate: int, method: str = LOCALIZATION_METHOD):
+    """Estimate 360-degree direction from synchronized 4-channel array signals (8.5 cm x 9.5 cm)."""
+    from acoustic_snn.localization.array_360 import ArrayLocalizer360
+
+    arr = np.asarray(audio_channels, dtype=np.float32)
+    if arr.ndim == 2 and arr.shape[0] == 4 and arr.shape[1] != 4:
+        arr = arr.T
+    localizer = ArrayLocalizer360()
+    return localizer.localize(arr, sample_rate)

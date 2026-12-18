@@ -60,6 +60,61 @@ describe("hardware audio sources and backend links", () => {
     vi.unstubAllGlobals();
   });
 
+  it("opens backend WebSocket stream when Pico USB serial connects and disconnects cleanly on stop", async () => {
+    const pico = TRANSPORTS.find((t) => t.id === "serial")!;
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ connected: true, port: "COM5", baudrate: 921600 }),
+    });
+    const fakeSockets: Array<{
+      url: string;
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((e: { data: string }) => void) | null;
+      onclose: (() => void) | null;
+      onerror: (() => void) | null;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    class MockWebSocket {
+      url: string;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: string }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      close = vi.fn();
+      constructor(url: string) {
+        this.url = url;
+        fakeSockets.push(this);
+        queueMicrotask(() => this.onopen?.());
+      }
+    }
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("WebSocket", MockWebSocket as unknown as typeof WebSocket);
+
+    const src = pico.create("COM5|921600", "ws://localhost:8765");
+    const phases: string[] = [];
+    const msgs: unknown[] = [];
+    src.start({
+      onMessage: (m) => msgs.push(m),
+      onPhase: (p, d) => phases.push(`${p}:${d ?? ""}`),
+    });
+
+    await new Promise((r) => setTimeout(r, 25));
+    expect(fakeSockets).toHaveLength(1);
+    expect(fakeSockets[0]?.url).toBe("ws://localhost:8765");
+    expect(phases).toContain("open:");
+
+    fakeSockets[0]?.onmessage?.({ data: JSON.stringify({ type: "detection", category: "alarm", azimuth: 45 }) });
+    expect(msgs.some((m) => (m as { azimuth?: number }).azimuth === 45)).toBe(true);
+
+    src.stop();
+    expect(fakeSockets[0]?.close).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenLastCalledWith("http://localhost:8765/api/serial/disconnect", { method: "POST" });
+    vi.unstubAllGlobals();
+  });
+
   it("parses monitoring_mode and machine_profiles from backend status frames", () => {
     const parsed = backendMessage.parse({
       type: "status",

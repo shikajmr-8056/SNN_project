@@ -33,28 +33,28 @@ export function buildPrototype(hw: HardwareGeometry, color: number, dimColor = 0
   const pointsMats: THREE.PointsMaterial[] = [];
 
   /** Box in mm: centre (x, y, z), size (w, h, d). */
-  const box = (x: number, y: number, z: number, w: number, h: number, d: number, mat = line, solid = false) => {
+  const box = (x: number, y: number, z: number, w: number, h: number, d: number, mat = line, solid = false, target: THREE.Group = group) => {
     const g = new THREE.BoxGeometry(w * s, h * s, d * s);
     const e = new THREE.LineSegments(new THREE.EdgesGeometry(g), mat);
     e.position.set(x * s, y * s, z * s);
-    group.add(e);
+    target.add(e);
     if (solid) {
       const m = new THREE.Mesh(g, fill);
       m.position.copy(e.position);
-      group.add(m);
+      target.add(m);
     }
   };
-  const segments = (pts: number[], mat: THREE.LineBasicMaterial) => {
+  const segments = (pts: number[], mat: THREE.LineBasicMaterial, target: THREE.Group = group) => {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(pts.map((v) => v * s), 3));
-    group.add(new THREE.LineSegments(g, mat));
+    target.add(new THREE.LineSegments(g, mat));
   };
-  const dots = (pts: number[], size: number, opacity: number) => {
+  const dots = (pts: number[], size: number, opacity: number, target: THREE.Group = group) => {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(pts.map((v) => v * s), 3));
     const mat = new THREE.PointsMaterial({ color, size, sizeAttenuation: false, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false });
     pointsMats.push(mat);
-    group.add(new THREE.Points(g, mat));
+    target.add(new THREE.Points(g, mat));
   };
 
   // Perfboard with its hole grid.
@@ -72,30 +72,36 @@ export function buildPrototype(hw: HardwareGeometry, color: number, dimColor = 0
     group.add(ring);
   }
 
-  // Raspberry Pi Pico 2 W on header pins.
+  // Raspberry Pi Pico 2 W mounted vertically on header pins: Wi-Fi shield at Top (-z / 0 deg "up"), USB at Bottom (+z / 180 deg).
   const px = hw.pico.x;
   const pz = hw.pico.z;
   const py = bt / 2 + 3;
-  box(px, py, pz, PICO.w, PICO.t, PICO.d, line, true);
-  box(px - PICO.w / 2 + 2.2, py + 1.8, pz, 5.6, 2.6, 7.6); // micro-USB
-  box(px - 2, py + 0.9, pz, 7, 0.8, 7, line, true); // RP2350
-  box(px + PICO.w / 2 - 12, py + 1.3, pz, 10, 1.6, 12, line, true); // wireless module shield
-  box(px - 13, py + 1.2, pz - 4, 3.5, 1.4, 3); // BOOTSEL
-  box(px - 11, py + 0.8, pz + 4.5, 3, 0.8, 2, dim); // regulator
-  box(px + 7, py + 0.8, pz + 5, 2, 0.8, 3.2, dim); // crystal
-  const ant = px + PICO.w / 2;
-  segments([ant - 5, py + 0.55, pz - 6, ant - 1, py + 0.55, pz - 6, ant - 1, py + 0.55, pz - 6, ant - 1, py + 0.55, pz + 6, ant - 1, py + 0.55, pz + 6, ant - 5, py + 0.55, pz + 6, ant - 3, py + 0.55, pz - 6, ant - 3, py + 0.55, pz + 2], dim); // PCB antenna
+  const picoGroup = new THREE.Group();
+  picoGroup.position.set(px * s, 0, pz * s);
+  picoGroup.rotation.y = Math.PI / 2;
+  group.add(picoGroup);
+
+  box(0, py, 0, PICO.w, PICO.t, PICO.d, line, true, picoGroup);
+  box(-PICO.w / 2 + 2.2, py + 1.8, 0, 5.6, 2.6, 7.6, line, false, picoGroup); // micro-USB (+z Bottom)
+  box(-2, py + 0.9, 0, 7, 0.8, 7, line, true, picoGroup); // RP2350
+  box(PICO.w / 2 - 12, py + 1.3, 0, 10, 1.6, 12, line, true, picoGroup); // wireless module shield (-z Top)
+  box(-13, py + 1.2, 4, 3.5, 1.4, 3, line, false, picoGroup); // BOOTSEL (Bottom-Right)
+  box(-11, py + 0.8, -4.5, 3, 0.8, 2, dim, false, picoGroup); // regulator
+  box(7, py + 0.8, -5, 2, 0.8, 3.2, dim, false, picoGroup); // crystal
+  const ant = PICO.w / 2;
+  segments([ant - 5, py + 0.55, -6, ant - 1, py + 0.55, -6, ant - 1, py + 0.55, -6, ant - 1, py + 0.55, 6, ant - 1, py + 0.55, 6, ant - 5, py + 0.55, 6, ant - 3, py + 0.55, -6, ant - 3, py + 0.55, 2], dim, picoGroup); // PCB antenna
   const pins: number[] = [];
   const posts: number[] = [];
   const pinX = (i: number) => px - PICO.w / 2 + 1.37 + i * PITCH;
+  const localPinX = (i: number) => -PICO.w / 2 + 1.37 + i * PITCH;
   for (let i = 0; i < 20; i++)
     for (const side of [-1, 1]) {
-      const z = pz + side * (PICO.d / 2 - 1.6);
-      pins.push(pinX(i), py + PICO.t / 2, z);
-      posts.push(pinX(i), py - PICO.t / 2, z, pinX(i), bt / 2, z);
+      const z = side * (PICO.d / 2 - 1.6);
+      pins.push(localPinX(i), py + PICO.t / 2, z);
+      posts.push(localPinX(i), py - PICO.t / 2, z, localPinX(i), bt / 2, z);
     }
-  dots(pins, 2.2, 0.85);
-  segments(posts, dim);
+  dots(pins, 2.2, 0.85, picoGroup);
+  segments(posts, dim, picoGroup);
 
   // Supporting parts: pull resistors, decoupling capacitor, header strip.
   box(-bw / 2 + 12, bt / 2 + 1.2, 0, 2.4, 2.4, 6.5, dim);

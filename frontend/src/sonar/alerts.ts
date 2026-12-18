@@ -74,7 +74,11 @@ export interface Alert {
   onsetAt: number;
   /** Occurrences grouped into this alert. */
   count: number;
+  /** Validated current azimuth while active; null when direction is unavailable or ambiguous. */
   azimuth: number | null;
+  /** Most recent valid historical azimuth recorded during this event, separate from current state. */
+  lastAzimuth?: number | null;
+  locQuality?: number | null;
   confidence: number | null;
   intensityDb: number | null;
   durationMs: number;
@@ -97,6 +101,7 @@ export interface DetectionInput {
   category: Category;
   confidence: number | null;
   azimuth: number | null;
+  locQuality?: number | null;
   intensityDb: number | null;
   durationMs: number | null;
   machineCondition?: MachineCondition | null | undefined;
@@ -158,7 +163,10 @@ export function applyDetection(
       count,
       durationMs,
       lastSeen: now,
-      azimuth: det.azimuth ?? grouped.azimuth,
+      // Active alert direction strictly follows the current validated detection; never emit a stale angle as live.
+      azimuth: det.azimuth,
+      lastAzimuth: det.azimuth ?? grouped.lastAzimuth ?? grouped.azimuth ?? null,
+      locQuality: det.locQuality ?? null,
       confidence: det.confidence ?? grouped.confidence,
       intensityDb: det.intensityDb ?? grouped.intensityDb,
       scoresCalibrated: det.scoresCalibrated ?? grouped.scoresCalibrated ?? null,
@@ -196,6 +204,8 @@ export function applyDetection(
     onsetAt: now,
     count: 1,
     azimuth: det.azimuth,
+    lastAzimuth: det.azimuth ?? null,
+    locQuality: det.locQuality ?? null,
     confidence: det.confidence,
     intensityDb: det.intensityDb,
     durationMs,

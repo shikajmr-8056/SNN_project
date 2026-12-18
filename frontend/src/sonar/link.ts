@@ -55,6 +55,7 @@ class PicoUsbSource implements DataSource {
   private baudRate: number;
   private backendUrl: string;
   private stopped = false;
+  private ws: WebSocket | null = null;
 
   constructor(target: string, backendUrl: string = "ws://localhost:8765") {
     const parts = target.split("|");
@@ -87,6 +88,55 @@ class PicoUsbSource implements DataSource {
     void this.connectPort(origin, h);
   }
 
+  private openStreamSocket(h: LinkHandlers): void {
+    if (this.stopped) return;
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(this.backendUrl);
+    } catch {
+      const errText = `BACKEND OFFLINE — CANNOT OPEN WEBSOCKET (${this.backendUrl})`;
+      h.onMessage({ type: "log", text: `PICO USB ARRAY: ${errText}` });
+      h.onPhase("closed", errText);
+      return;
+    }
+    this.ws = ws;
+    let opened = false;
+    ws.onopen = () => {
+      if (this.stopped) {
+        ws.close();
+        return;
+      }
+      opened = true;
+      h.onPhase("open");
+      h.onMessage({
+        type: "status",
+        audio_source: "pico_usb_cdc",
+        device: `Pico 2 W USB Array (${this.port} @ ${this.baudRate})`,
+        channels: 4,
+        sample_rate: 16000,
+        hardware_connected: true,
+      });
+    };
+    ws.onmessage = (e) => {
+      if (typeof e.data !== "string") return;
+      try {
+        h.onMessage(JSON.parse(e.data));
+      } catch {
+        /* ignore malformed backend frames */
+      }
+    };
+    ws.onerror = () => {
+      if (!opened && !this.stopped) {
+        h.onPhase("closed", "BACKEND WEBSOCKET ERROR FOR PICO STREAM");
+      }
+    };
+    ws.onclose = () => {
+      if (this.ws === ws) this.ws = null;
+      if (this.stopped) return;
+      h.onPhase("closed", opened ? "PICO BACKEND STREAM CLOSED" : "BACKEND WEBSOCKET OFFLINE");
+    };
+  }
+
   private async connectPort(origin: string, h: LinkHandlers): Promise<void> {
     try {
       const res = await fetch(`${origin}/api/serial/connect`, {
@@ -102,15 +152,7 @@ class PicoUsbSource implements DataSource {
         status_text?: string;
       };
       if (res.ok && body.connected) {
-        h.onPhase("open");
-        h.onMessage({
-          type: "status",
-          audio_source: "pico_usb_cdc",
-          device: `Pico 2 W USB Array (${this.port} @ ${this.baudRate})`,
-          channels: 4,
-          sample_rate: 16000,
-          hardware_connected: true,
-        });
+        this.openStreamSocket(h);
         return;
       }
       const errText = body.error || body.status_text || PICO_STATUS_TEXT;
@@ -126,6 +168,12 @@ class PicoUsbSource implements DataSource {
 
   stop(): void {
     this.stopped = true;
+    try {
+      this.ws?.close();
+    } catch {
+      /* ignore close errors */
+    }
+    this.ws = null;
     const origin = wsToHttpOrigin(this.backendUrl);
     if (origin) {
       void fetch(`${origin}/api/serial/disconnect`, { method: "POST" }).catch(() => undefined);

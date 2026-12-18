@@ -182,7 +182,7 @@ class TestBackendTransportAndApi(unittest.TestCase):
                 self.assertEqual(cfg_now["confirm_windows"], 3)
                 self.assertEqual(cfg_now["clear_windows"], 5)
                 self.assertEqual(cfg_now["hop_sec"], 0.25)
-                self.assertFalse(cfg_now["supported_audio_sources"]["pico_usb_cdc"]["available"])
+                self.assertTrue(cfg_now["supported_audio_sources"]["pico_usb_cdc"]["available"])
 
                 # Wait briefly for FileAudioTransport chunks to buffer >= 1s
                 time.sleep(0.25)
@@ -224,13 +224,14 @@ class TestBackendTransportAndApi(unittest.TestCase):
                     self.assertEqual(ports_resp["ports"][0]["port"], "COM7")
                     self.assertEqual(ports_resp["status_text"], PICO_STATUS_TEXT)
 
-                    pico_pending = requests.post(
+                    pico_connect = requests.post(
                         f"http://127.0.0.1:{port}/api/serial/connect",
                         json={"port": "COM7", "baudrate": 921600},
                         timeout=5,
                     )
-                    self.assertEqual(pico_pending.status_code, 501)
-                    self.assertIn(PICO_STATUS_TEXT, pico_pending.json()["error"])
+                    # Unattached virtual port COM7 returns serial open failure (502) rather than 501 stub
+                    self.assertIn(pico_connect.status_code, (409, 502))
+                    self.assertFalse(pico_connect.json()["connected"])
 
                     pico_disc = requests.post(f"http://127.0.0.1:{port}/api/serial/disconnect", timeout=5)
                     self.assertEqual(pico_disc.status_code, 200)

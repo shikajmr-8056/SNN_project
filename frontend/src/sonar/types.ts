@@ -6,7 +6,7 @@ export type EventCategory = (typeof EVENT_CATEGORIES)[number];
 export type LegacyCategory = "impact";
 export type Category = EventCategory | "silence";
 export type Severity = "info" | "warning" | "critical";
-export type MachineCondition = "normal" | "abnormal" | "unavailable";
+export type MachineCondition = "normal" | "abnormal" | "inactive" | "unknown" | "unavailable";
 export type MonitoringMode = "alarm_siren" | "machine";
 
 /** One classifier/localizer result, normalised from a backend `detection` message. */
@@ -71,7 +71,7 @@ export const backendMessage = z.discriminatedUnion("type", [
     duration_ms: num,
     spike_rate: num,
     machine_type: str,
-    machine_condition: z.enum(["normal", "abnormal", "unavailable"]).nullish(),
+    machine_condition: z.enum(["normal", "abnormal", "inactive", "unknown", "unavailable"]).nullish(),
     anomaly_score: num,
     anomaly_threshold: num,
     alert_active: bool,
@@ -99,6 +99,20 @@ export const backendMessage = z.discriminatedUnion("type", [
     supported_machine_types: z.array(z.string()).nullish(),
     machine_profiles: z.record(z.string(), z.string()).nullish(),
     machine_type: str,
+    usb_diagnostics: z
+      .object({
+        port: str,
+        baudrate: num,
+        sample_rate: num,
+        channels: num,
+        packets_ok: num,
+        bytes_ok: num,
+        crc_errors: num,
+        sync_losses: num,
+        dropped_packets: num,
+        last_flags: num,
+      })
+      .nullish(),
   }),
   z.object({ type: z.literal("log"), text: z.string() }),
 ]);

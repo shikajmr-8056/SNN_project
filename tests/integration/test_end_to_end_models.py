@@ -62,7 +62,7 @@ class TestEndToEndTrainedModels(unittest.TestCase):
         res_noise = self.predictor.predict_window(white_noise, SAMPLE_RATE)
         self.assertNotEqual(res_noise.category, "impact")
         self.assertIn(res_noise.category, {"alarm", "siren", "machinery", "background", "unknown", "silence"})
-        self.assertFalse(res_noise.scores_calibrated)
+        self.assertEqual(res_noise.scores_calibrated, self.predictor.scores_calibrated)
         self.assertNotIn("impact", res_noise.class_scores)
 
         # Brief impulse click in quiet room should also only map within 4-class/decision states
@@ -145,14 +145,14 @@ class TestEndToEndTrainedModels(unittest.TestCase):
             self.assertTrue(det_msg["model_ready"])
             self.assertTrue(det_msg["hardware_connected"])
             self.assertIsNone(det_msg["azimuth"])  # Mono laptop pathway never invents azimuth
-            self.assertFalse(det_msg["scores_calibrated"])
+            self.assertEqual(det_msg["scores_calibrated"], self.predictor.scores_calibrated)
             self.assertIn(det_msg["category"], {"alarm", "siren", "machinery", "unknown", "silence"})
             self.assertNotEqual(det_msg["category"], "impact")
 
             with ws_connect(f"ws://127.0.0.1:{port}/ws", open_timeout=5) as ws:
                 status_frame = json.loads(ws.recv(timeout=5))
                 self.assertEqual(status_frame["type"], "status")
-                self.assertEqual(status_frame["model"], "PRIORITY SNN (3 CLS)")
+                self.assertIn(status_frame["model"], {"HYBRID YAMNET+SNN (3 CLS)", "PRIORITY SNN (3 CLS)"})
                 self.assertEqual(status_frame["monitoring_mode"], "alarm_siren")
 
                 # Switch audio source dynamically to BrowserMicTransport via WebSocket and stream 48 kHz PCM

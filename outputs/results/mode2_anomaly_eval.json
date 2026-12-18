@@ -1,0 +1,169 @@
+{
+  "generated_at": "2026-12-18T09:04:26Z",
+  "machines": {
+    "fan": {
+      "baseline_path": "models/checkpoints/machinery_baseline/fan/baseline.json",
+      "session_held_out": {
+        "n_clips": 160,
+        "n_normal": 80,
+        "n_abnormal": 80,
+        "roc_auc": 0.817,
+        "pauc_max_fpr_0_1": 0.558,
+        "f1_score": 0.4144,
+        "false_alarm_rate_normal": 0.1,
+        "miss_rate_abnormal": 0.7125,
+        "confusion": {
+          "tn": 72,
+          "fp": 8,
+          "fn": 57,
+          "tp": 23
+        },
+        "supervised_snn_roc_auc": 0.8056,
+        "supervised_snn_pauc_0_1": 0.5535
+      },
+      "inactive_gate_check": {
+        "rms_db": -72.00879730552552,
+        "condition": "inactive"
+      },
+      "unseen_unit_id06": {
+        "eval_clips": 210,
+        "zero_shot_default_baseline": {
+          "n_clips": 210,
+          "n_normal": 60,
+          "n_abnormal": 150,
+          "roc_auc": 0.9969,
+          "pauc_max_fpr_0_1": 0.9836,
+          "f1_score": 0.5782,
+          "false_alarm_rate_normal": 0.0,
+          "miss_rate_abnormal": 0.5933,
+          "confusion": {
+            "tn": 60,
+            "fp": 0,
+            "fn": 89,
+            "tp": 61
+          },
+          "supervised_snn_roc_auc": 0.9994,
+          "supervised_snn_pauc_0_1": 0.9971
+        },
+        "unit_calibrated_15_normal": {
+          "n_clips": 210,
+          "n_normal": 60,
+          "n_abnormal": 150,
+          "roc_auc": 0.9312,
+          "pauc_max_fpr_0_1": 0.8327,
+          "f1_score": 0.8867,
+          "false_alarm_rate_normal": 0.3667,
+          "miss_rate_abnormal": 0.0867,
+          "confusion": {
+            "tn": 38,
+            "fp": 22,
+            "fn": 13,
+            "tp": 137
+          },
+          "supervised_snn_roc_auc": 0.9994,
+          "supervised_snn_pauc_0_1": 0.9971
+        },
+        "unit_calibrated_30_normal": {
+          "n_clips": 210,
+          "n_normal": 60,
+          "n_abnormal": 150,
+          "roc_auc": 0.9319,
+          "pauc_max_fpr_0_1": 0.7655,
+          "f1_score": 0.8826,
+          "false_alarm_rate_normal": 0.1167,
+          "miss_rate_abnormal": 0.1733,
+          "confusion": {
+            "tn": 53,
+            "fp": 7,
+            "fn": 26,
+            "tp": 124
+          },
+          "supervised_snn_roc_auc": 0.9994,
+          "supervised_snn_pauc_0_1": 0.9971
+        }
+      }
+    },
+    "pump": {
+      "baseline_path": "models/checkpoints/machinery_baseline/pump/baseline.json",
+      "session_held_out": {
+        "n_clips": 160,
+        "n_normal": 80,
+        "n_abnormal": 80,
+        "roc_auc": 0.7987,
+        "pauc_max_fpr_0_1": 0.6036,
+        "f1_score": 0.6765,
+        "false_alarm_rate_normal": 0.125,
+        "miss_rate_abnormal": 0.425,
+        "confusion": {
+          "tn": 70,
+          "fp": 10,
+          "fn": 34,
+          "tp": 46
+        },
+        "supervised_snn_roc_auc": 0.7995,
+        "supervised_snn_pauc_0_1": 0.5847
+      },
+      "inactive_gate_check": {
+        "rms_db": -72.00879730552552,
+        "condition": "inactive"
+      },
+      "unseen_unit_id06": {
+        "eval_clips": 210,
+        "zero_shot_default_baseline": {
+          "n_clips": 210,
+          "n_normal": 60,
+          "n_abnormal": 150,
+          "roc_auc": 0.8762,
+          "pauc_max_fpr_0_1": 0.8596,
+          "f1_score": 0.7124,
+          "false_alarm_rate_normal": 0.0,
+          "miss_rate_abnormal": 0.4467,
+          "confusion": {
+            "tn": 60,
+            "fp": 0,
+            "fn": 67,
+            "tp": 83
+          },
+          "supervised_snn_roc_auc": 0.8957,
+          "supervised_snn_pauc_0_1": 0.9018
+        },
+        "unit_calibrated_15_normal": {
+          "n_clips": 210,
+          "n_normal": 60,
+          "n_abnormal": 150,
+          "roc_auc": 0.8788,
+          "pauc_max_fpr_0_1": 0.8386,
+          "f1_score": 0.7234,
+          "false_alarm_rate_normal": 0.0,
+          "miss_rate_abnormal": 0.4333,
+          "confusion": {
+            "tn": 60,
+            "fp": 0,
+            "fn": 65,
+            "tp": 85
+          },
+          "supervised_snn_roc_auc": 0.8957,
+          "supervised_snn_pauc_0_1": 0.9018
+        },
+        "unit_calibrated_30_normal": {
+          "n_clips": 210,
+          "n_normal": 60,
+          "n_abnormal": 150,
+          "roc_auc": 0.8743,
+          "pauc_max_fpr_0_1": 0.8725,
+          "f1_score": 0.3784,
+          "false_alarm_rate_normal": 0.0,
+          "miss_rate_abnormal": 0.7667,
+          "confusion": {
+            "tn": 60,
+            "fp": 0,
+            "fn": 115,
+            "tp": 35
+          },
+          "supervised_snn_roc_auc": 0.8957,
+          "supervised_snn_pauc_0_1": 0.9018
+        }
+      }
+    }
+  }
+}

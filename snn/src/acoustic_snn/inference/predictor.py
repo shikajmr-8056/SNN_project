@@ -6,9 +6,19 @@ import pathlib
 import numpy as np
 import torch
 
+from acoustic_snn.inference.machinery_baseline import (
+    MachineryBaselineProfile,
+    extract_machinery_features_and_prob,
+)
+from acoustic_snn.networks.hybrid_classifier import (
+    HybridSnnYamnetClassifier,
+    SpikingSemanticFusion,
+    normalize_active_waveform_rms,
+)
 from acoustic_snn.networks.lif_model import LIFClassifier, get_spike_rate
 from acoustic_snn.networks.machinery_ae import MachineryAnomalyAutoencoder
 from acoustic_snn.networks.spiking_cnn import SpikingConvClassifier, SpikingSpectroTemporalSNN
+from acoustic_snn.networks.yamnet_torch import DEFAULT_YAMNET_H5, YAMNetTorch, extract_yamnet_group_features
 from acoustic_snn.preprocessing.pipeline_transform import (
     NormalizationStats,
     compute_rms_dbfs,
@@ -23,9 +33,12 @@ from acoustic_snn.utils.config import (
     BETA,
     EVENT_4CLS_MODEL_DIR,
     EVENT_CLASS_NAMES,
+    EVENT_HYBRID_MODEL_DIR,
     EVENT_PRIORITY_MODEL_DIR,
+    EVENT_V4_DISTILLED_MODEL_DIR,
     HOP_LENGTH,
     LIVE_STEPS_PER_FRAME,
+    MACHINERY_BASELINE_DIR,
     MACHINERY_LOGMEL_MODELS_DIR,
     MACHINERY_MODELS_DIR,
     MACHINERY_SNN_MODELS_DIR,
@@ -68,31 +81,52 @@ class EventPredictor:
         self,
         event_model_dir: pathlib.Path | None = None,
         machinery_models_dir: pathlib.Path | None = None,
+        machinery_baseline_dir: pathlib.Path | None = None,
         silence_db_threshold: float = SILENCE_DB_THRESHOLD,
         unknown_confidence_threshold: float = UNKNOWN_CONFIDENCE_THRESHOLD,
         unknown_margin_threshold: float = UNKNOWN_MARGIN_THRESHOLD,
     ):
         if event_model_dir is not None:
             self.event_model_dir = pathlib.Path(event_model_dir)
+        elif (EVENT_HYBRID_MODEL_DIR / "fusion_weights.pt").is_file() and (EVENT_HYBRID_MODEL_DIR / "metadata.json").is_file():
+            self.event_model_dir = EVENT_HYBRID_MODEL_DIR
+        elif (EVENT_V4_DISTILLED_MODEL_DIR / "weights.pt").is_file() and (EVENT_V4_DISTILLED_MODEL_DIR / "metadata.json").is_file():
+            self.event_model_dir = EVENT_V4_DISTILLED_MODEL_DIR
         elif (EVENT_PRIORITY_MODEL_DIR / "weights.pt").is_file() and (EVENT_PRIORITY_MODEL_DIR / "metadata.json").is_file():
             self.event_model_dir = EVENT_PRIORITY_MODEL_DIR
         else:
             self.event_model_dir = EVENT_4CLS_MODEL_DIR
+
         if machinery_models_dir is not None:
             self.machinery_models_dir = pathlib.Path(machinery_models_dir)
-        elif MACHINERY_SNN_MODELS_DIR.is_dir():
-            self.machinery_models_dir = MACHINERY_SNN_MODELS_DIR
-        elif MACHINERY_LOGMEL_MODELS_DIR.is_dir():
-            self.machinery_models_dir = MACHINERY_LOGMEL_MODELS_DIR
+            self.machinery_baseline_dir = (
+                pathlib.Path(machinery_baseline_dir)
+                if machinery_baseline_dir is not None
+                else self.machinery_models_dir.parent / "machinery_baseline"
+            )
         else:
-            self.machinery_models_dir = MACHINERY_MODELS_DIR
+            if MACHINERY_SNN_MODELS_DIR.is_dir():
+                self.machinery_models_dir = MACHINERY_SNN_MODELS_DIR
+            elif MACHINERY_LOGMEL_MODELS_DIR.is_dir():
+                self.machinery_models_dir = MACHINERY_LOGMEL_MODELS_DIR
+            else:
+                self.machinery_models_dir = MACHINERY_MODELS_DIR
+            self.machinery_baseline_dir = (
+                pathlib.Path(machinery_baseline_dir)
+                if machinery_baseline_dir is not None
+                else MACHINERY_BASELINE_DIR
+            )
+
         self.silence_db_threshold = silence_db_threshold
         self.unknown_confidence_threshold = unknown_confidence_threshold
         self.unknown_margin_threshold = unknown_margin_threshold
 
-        self.event_model: LIFClassifier | SpikingConvClassifier | None = None
+        self.event_model: LIFClassifier | SpikingConvClassifier | SpikingSpectroTemporalSNN | HybridSnnYamnetClassifier | None = None
+        self.yamnet_model: YAMNetTorch | None = None
         self.event_meta: dict | None = None
         self.event_stats: NormalizationStats | None = None
+        self.event_agc_cfg: dict | None = None
+        self.scores_calibrated: bool = False
         self.event_class_names: list[str] = []
         self.event_feature_type: str = "mfcc"
         self.event_steps_per_frame: int = LIVE_STEPS_PER_FRAME
@@ -100,6 +134,7 @@ class EventPredictor:
         self.model_error: str | None = None
 
         self.machinery_models: dict[str, tuple[object, dict, NormalizationStats]] = {}
+        self.machinery_baselines: dict[str, MachineryBaselineProfile] = {}
         self.machinery_errors: dict[str, str] = {}
         self.machinery_statuses: dict[str, str] = {}
 
@@ -111,15 +146,20 @@ class EventPredictor:
 
     def _load_event_model(self) -> None:
         self.event_model = None
+        self.yamnet_model = None
         self.event_meta = None
         self.event_stats = None
+        self.event_agc_cfg = None
+        self.scores_calibrated = False
         self.event_class_names = []
         self.model_error = None
 
         meta_path = self.event_model_dir / "metadata.json"
         weights_path = self.event_model_dir / "weights.pt"
-        if not meta_path.is_file() or not weights_path.is_file():
-            self.model_error = "Trained event SNN checkpoint not found."
+        snn_weights_path = self.event_model_dir / "snn_weights.pt"
+        fusion_weights_path = self.event_model_dir / "fusion_weights.pt"
+        if not meta_path.is_file():
+            self.model_error = "Trained event SNN metadata not found."
             return
 
         try:
@@ -134,6 +174,59 @@ class EventPredictor:
                     f"Incompatible event model classes {class_names}; "
                     "legacy 5-class checkpoints with 'impact' are not active."
                 )
+                return
+
+            if arch == "HybridSnnYamnetClassifier":
+                if not snn_weights_path.is_file() or not fusion_weights_path.is_file():
+                    self.model_error = "Hybrid YAMNet+SNN weights missing."
+                    return
+                if not DEFAULT_YAMNET_H5.is_file():
+                    self.model_error = f"Official YAMNet weights missing at {DEFAULT_YAMNET_H5}."
+                    return
+                if int(pre["sample_rate"]) != SAMPLE_RATE:
+                    self.model_error = "Incompatible hybrid event model preprocessing sample_rate."
+                    return
+                if class_names not in (PRIORITY_CLASS_NAMES, EVENT_CLASS_NAMES):
+                    self.model_error = f"Incompatible hybrid event model classes {class_names}."
+                    return
+                stats = NormalizationStats.from_dict(meta["normalization"])
+                snn_mc = mc["snn"]
+                fus_mc = mc["fusion"]
+                snn = SpikingSpectroTemporalSNN(
+                    n_mels=int(snn_mc.get("n_mels", 64)),
+                    base_channels=int(snn_mc.get("base_channels", 32)),
+                    output_size=int(snn_mc["output_size"]),
+                    beta=float(snn_mc.get("beta", BETA)),
+                )
+                fusion = SpikingSemanticFusion(
+                    lif_hidden_dim=int(fus_mc.get("lif_hidden_dim", snn.lif_hidden)),
+                    emb_dim=int(fus_mc.get("emb_dim", 1024)),
+                    group_dim=int(fus_mc.get("group_dim", 9)),
+                    output_size=int(fus_mc["output_size"]),
+                    min_snn_weight=float(fus_mc.get("min_snn_weight", 0.25)),
+                    max_snn_weight=float(fus_mc.get("max_snn_weight", 0.80)),
+                )
+                snn.load_state_dict(torch.load(snn_weights_path, map_location="cpu", weights_only=True))
+                fusion.load_state_dict(torch.load(fusion_weights_path, map_location="cpu", weights_only=True))
+                hybrid = HybridSnnYamnetClassifier(snn=snn, fusion=fusion)
+                hybrid.eval()
+
+                yamnet = YAMNetTorch(patch_hop_seconds=float(pre.get("yamnet_patch_hop_seconds", 0.96)))
+                self.event_model = hybrid
+                self.yamnet_model = yamnet
+                self.event_meta = meta
+                self.event_stats = stats
+                self.event_agc_cfg = pre.get("agc") if isinstance(pre.get("agc"), dict) else None
+                self.event_class_names = class_names
+                self.event_feature_type = str(pre.get("feature_type", "hybrid_log_mel_delta_plus_yamnet"))
+                dt = meta.get("decision_thresholds") or {}
+                self.scores_calibrated = bool(dt.get("scores_calibrated", True))
+                self.unknown_confidence_threshold = float(dt.get("unknown_confidence_threshold", self.unknown_confidence_threshold))
+                self.unknown_margin_threshold = float(dt.get("unknown_margin_threshold", self.unknown_margin_threshold))
+                return
+
+            if not weights_path.is_file():
+                self.model_error = "Trained event SNN checkpoint not found."
                 return
 
             if arch in ("SpikingConvClassifier", "SpikingSpectroTemporalSNN"):
@@ -168,9 +261,11 @@ class EventPredictor:
                 self.event_model = model
                 self.event_meta = meta
                 self.event_stats = stats
+                self.event_agc_cfg = pre.get("agc") if isinstance(pre.get("agc"), dict) else None
                 self.event_class_names = class_names
                 self.event_feature_type = str(pre.get("feature_type", "log_mel_delta"))
                 dt = meta.get("decision_thresholds") or {}
+                self.scores_calibrated = bool(dt.get("scores_calibrated", False))
                 self.event_rate_scale = float(dt.get("rate_logit_scale", 4.0))
                 self.unknown_confidence_threshold = float(dt.get("unknown_confidence_threshold", self.unknown_confidence_threshold))
                 self.unknown_margin_threshold = float(dt.get("unknown_margin_threshold", self.unknown_margin_threshold))
@@ -224,6 +319,7 @@ class EventPredictor:
 
     def _load_machinery_models(self) -> None:
         self.machinery_models.clear()
+        self.machinery_baselines.clear()
         self.machinery_errors.clear()
         self.machinery_statuses.clear()
         if not self.machinery_models_dir.is_dir():
@@ -281,6 +377,13 @@ class EventPredictor:
                     ae.eval()
                     self.machinery_models[mtype] = (ae, meta, stats)
                     self.machinery_statuses[mtype] = str(meta.get("profile_status", "legacy_ae"))
+
+                base_file = self.machinery_baseline_dir / mtype / "baseline.json"
+                if base_file.is_file() and isinstance(self.machinery_models.get(mtype, (None,))[0], SpikingConvClassifier):
+                    prof = MachineryBaselineProfile.from_dict(json.loads(base_file.read_text(encoding="utf-8")))
+                    if prof.mu_snn.shape[0] == int(mc["hidden_channels"]):
+                        self.machinery_baselines[mtype] = prof
+                        self.machinery_statuses[mtype] = f"{self.machinery_statuses[mtype]}+baseline"
             except Exception as exc:
                 self.machinery_errors[mtype] = f"Failed to load {mtype} model: {exc}"
 
@@ -321,6 +424,28 @@ class EventPredictor:
         threshold = float(m_meta["threshold"])
         profile_status = str(m_meta.get("profile_status", "validated"))
         clip_duration_sec = TARGET_SAMPLES / SAMPLE_RATE
+
+        if isinstance(model_obj, SpikingConvClassifier) and machine_type in self.machinery_baselines:
+            baseline = self.machinery_baselines[machine_type]
+            lat_np, spec_vec, abn_prob, _ = extract_machinery_features_and_prob(
+                model_obj, m_stats, clip, rate_scale=rate_scale
+            )
+            b_res = baseline.score_window(lat_np, spec_vec, abn_prob, rms_db)
+            norm_prob = round(max(0.0, 1.0 - b_res.anomaly_score), 4)
+            return PredictionResult(
+                model_ready=True,
+                category="machinery",
+                score=max(norm_prob, b_res.anomaly_score) if b_res.condition in ("normal", "abnormal") else None,
+                scores_calibrated=False,
+                rms_db=rms_db,
+                spike_rate_hz=float(np.mean(lat_np) * (int(m_pre.get("target_frames", 62)) / clip_duration_sec)),
+                machine_type=machine_type,
+                machine_condition=b_res.condition,
+                anomaly_score=b_res.anomaly_score,
+                anomaly_threshold=b_res.threshold,
+                reason=f"Machine {machine_type} SNN+baseline ({baseline.machine_label}): {b_res.reason}",
+                class_scores={"normal": norm_prob, "abnormal": b_res.anomaly_score},
+            )
 
         if isinstance(model_obj, (SpikingConvClassifier, SpikingSpectroTemporalSNN)):
             feat = extract_log_mel_delta_features(
@@ -434,11 +559,22 @@ class EventPredictor:
             )
 
         assert self.event_model is not None and self.event_stats is not None
-        mfcc = None
-        if isinstance(self.event_model, (SpikingConvClassifier, SpikingSpectroTemporalSNN)):
+        clip_proc = clip
+        if self.event_agc_cfg and bool(self.event_agc_cfg.get("enabled", True)):
+            clip_proc = normalize_active_waveform_rms(
+                clip,
+                target_rms_db=float(self.event_agc_cfg.get("target_rms_db", -20.0)),
+                gate_rms_db=float(self.event_agc_cfg.get("gate_rms_db", -54.0)),
+                max_gain_db=float(self.event_agc_cfg.get("max_gain_db", 22.0)),
+                min_gain_db=float(self.event_agc_cfg.get("min_gain_db", -12.0)),
+            )
+
+        clip_duration_sec = TARGET_SAMPLES / SAMPLE_RATE
+        if isinstance(self.event_model, HybridSnnYamnetClassifier):
+            assert self.yamnet_model is not None
             pre = (self.event_meta or {}).get("preprocessing", {})
             feat = extract_log_mel_delta_features(
-                clip,
+                clip_proc,
                 SAMPLE_RATE,
                 n_mels=int(pre.get("n_mels", 64)),
                 n_fft=int(pre.get("n_fft", N_FFT)),
@@ -446,20 +582,43 @@ class EventPredictor:
                 target_frames=int(pre.get("target_frames", 62)),
             )
             z = np.clip((feat - self.event_stats.mean) / self.event_stats.std, -8.0, 8.0).astype(np.float32)
-            x = torch.from_numpy(z).unsqueeze(0)  # (1, 128, 62)
+            x_snn = torch.from_numpy(z).unsqueeze(0)
+            ym_out = self.yamnet_model.predict_waveform(clip_proc)
+            ym_grp = torch.from_numpy(extract_yamnet_group_features(ym_out.mean_scores, ym_out.max_scores)[None, :])
+            ym_emb = torch.from_numpy(ym_out.mean_embedding[None, :])
+            with torch.no_grad():
+                hres = self.event_model.forward_from_inputs(x_snn, ym_emb, ym_grp)
+                probs = hres.calibrated_probs[0]
+                spk_out = hres.snn_spk_out
+                assert spk_out is not None
+            mean_rate = get_spike_rate(spk_out) * (spk_out.shape[0] / clip_duration_sec)
         else:
-            spikes, _, mfcc = waveform_to_spikes(
-                clip,
-                SAMPLE_RATE,
-                self.event_stats,
-                steps_per_frame=self.event_steps_per_frame,
-                deterministic=True,
-            )
-            x = spikes.unsqueeze(1)  # (steps, 1, N_MFCC)
+            if isinstance(self.event_model, (SpikingConvClassifier, SpikingSpectroTemporalSNN)):
+                pre = (self.event_meta or {}).get("preprocessing", {})
+                feat = extract_log_mel_delta_features(
+                    clip_proc,
+                    SAMPLE_RATE,
+                    n_mels=int(pre.get("n_mels", 64)),
+                    n_fft=int(pre.get("n_fft", N_FFT)),
+                    hop_length=int(pre.get("hop_length", 512)),
+                    target_frames=int(pre.get("target_frames", 62)),
+                )
+                z = np.clip((feat - self.event_stats.mean) / self.event_stats.std, -8.0, 8.0).astype(np.float32)
+                x = torch.from_numpy(z).unsqueeze(0)  # (1, 128, 62)
+            else:
+                spikes, _, _ = waveform_to_spikes(
+                    clip_proc,
+                    SAMPLE_RATE,
+                    self.event_stats,
+                    steps_per_frame=self.event_steps_per_frame,
+                    deterministic=True,
+                )
+                x = spikes.unsqueeze(1)  # (steps, 1, N_MFCC)
 
-        with torch.no_grad():
-            spk_out, mem_out = self.event_model(x)
-            probs = score_spike_outputs(spk_out, mem_out, rate_logit_scale=self.event_rate_scale).squeeze(0)
+            with torch.no_grad():
+                spk_out, mem_out = self.event_model(x)
+                probs = score_spike_outputs(spk_out, mem_out, rate_logit_scale=self.event_rate_scale).squeeze(0)
+            mean_rate = get_spike_rate(spk_out) * (spk_out.shape[0] / clip_duration_sec)
 
         scores = probs.cpu().numpy()
         class_scores = {
@@ -473,23 +632,19 @@ class EventPredictor:
         top1_label = self.event_class_names[top1_idx]
         margin = top1_score - top2_score
 
-        # Average spike rate across output neurons (spikes/neuron/second over 2 s clip)
-        clip_duration_sec = TARGET_SAMPLES / SAMPLE_RATE
-        mean_rate = get_spike_rate(spk_out) * (spk_out.shape[0] / clip_duration_sec)
-
         if top1_score < self.unknown_confidence_threshold or margin < self.unknown_margin_threshold:
             return PredictionResult(
                 model_ready=True,
                 category="unknown",
                 score=top1_score,
-                scores_calibrated=False,
+                scores_calibrated=self.scores_calibrated,
                 rms_db=rms_db,
                 spike_rate_hz=float(mean_rate),
                 machine_type=machine_type,
                 machine_condition=None,
                 anomaly_score=None,
                 anomaly_threshold=None,
-                reason=f"Low uncalibrated score/margin (top={top1_label}:{top1_score:.2f}, margin={margin:.2f})",
+                reason=f"Low score/margin (top={top1_label}:{top1_score:.2f}, margin={margin:.2f})",
                 class_scores=class_scores,
             )
 
@@ -510,7 +665,7 @@ class EventPredictor:
             model_ready=True,
             category=top1_label,
             score=top1_score,
-            scores_calibrated=False,
+            scores_calibrated=self.scores_calibrated,
             rms_db=rms_db,
             spike_rate_hz=float(mean_rate),
             machine_type=machine_type,

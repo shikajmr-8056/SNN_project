@@ -2,6 +2,8 @@
 
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+import asyncio
+import torch
 from starlette.applications import Starlette
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
@@ -66,7 +68,7 @@ def create_app(service: AcousticMonitorService | None = None) -> Starlette:
             )
         return JSONResponse({
             "ports": ports,
-            "pico_implemented": False,
+            "pico_implemented": True,
             "status_text": PICO_STATUS_TEXT,
         })
 
@@ -76,27 +78,38 @@ def create_app(service: AcousticMonitorService | None = None) -> Starlette:
         baudrate = int(body.get("baudrate") or 115200)
         transport = PicoUsbCdcTransport(port=port, baudrate=baudrate)
         try:
-            svc.switch_transport(transport)
+            ok, msg = svc.switch_transport(transport)
         except PicoSerialError as exc:
             return JSONResponse(
                 {
                     "connected": False,
-                    "available": False,
+                    "available": True,
                     "code": exc.code,
                     "status_text": PICO_STATUS_TEXT,
                     "error": str(exc),
                 },
                 status_code=exc.status_code,
             )
+        if not ok:
+            return JSONResponse(
+                {
+                    "connected": False,
+                    "available": True,
+                    "code": "CONNECTION_FAILED",
+                    "status_text": PICO_STATUS_TEXT,
+                    "error": msg,
+                },
+                status_code=502,
+            )
         return JSONResponse(
             {
-                "connected": False,
-                "available": False,
-                "code": "DECODER_NOT_IMPLEMENTED",
-                "status_text": PICO_STATUS_TEXT,
-                "error": f"{PICO_STATUS_TEXT} ({port} @ {baudrate} baud).",
+                "connected": True,
+                "available": True,
+                "port": port,
+                "baudrate": baudrate,
+                "status_text": f"Connected to Pico 2 W USB Array ({port} @ {baudrate} baud)",
             },
-            status_code=501,
+            status_code=200,
         )
 
     async def disconnect_serial(_request: Request) -> JSONResponse:
@@ -117,7 +130,7 @@ def create_app(service: AcousticMonitorService | None = None) -> Starlette:
             "supported_audio_sources": {
                 "browser_mic": {"available": True, "label": "Laptop / USB Mic (Browser -> Backend SNN)"},
                 "laptop_mic": {"available": True, "label": "Backend Host Mic (Python SoundDevice -> Backend SNN)"},
-                "pico_usb_cdc": {"available": False, "label": f"Pico 2 W USB Array ({PICO_STATUS_TEXT})"},
+                "pico_usb_cdc": {"available": True, "label": f"Pico 2 W USB Array ({PICO_STATUS_TEXT})"},
             },
             "hop_sec": svc.config.hop_sec,
             "silence_db_threshold": svc.config.silence_db_threshold,
@@ -174,9 +187,27 @@ def create_app(service: AcousticMonitorService | None = None) -> Starlette:
             svc.lifecycle.clear_windows = val
         return JSONResponse(svc.build_status_message())
 
+    async def calibrate_machinery(request: Request) -> JSONResponse:
+        body = await request.json()
+        machine_type = str(body.get("machine_type") or svc.config.machine_type or "fan").strip()
+        seconds = float(body.get("seconds") or 8.0)
+        label = str(body.get("label") or "").strip()
+        try:
+            res = await asyncio.to_thread(svc.calibrate_machinery_baseline, machine_type, seconds, label)
+        except ValueError as exc:
+            return JSONResponse({"calibrated": False, "error": str(exc)}, status_code=400)
+        except RuntimeError as exc:
+            return JSONResponse({"calibrated": False, "error": str(exc)}, status_code=409)
+        return JSONResponse({"calibrated": True, **res})
+
     async def ws_endpoint(websocket: WebSocket) -> None:
         await svc.register_ws(websocket)
 
+    if torch.get_num_threads() > 1:
+        try:
+            torch.set_num_threads(1)
+        except RuntimeError:
+            pass
     app = Starlette(
         lifespan=lifespan,
         routes=[
@@ -185,6 +216,7 @@ def create_app(service: AcousticMonitorService | None = None) -> Starlette:
             Route("/api/serial/ports", get_serial_ports, methods=["GET"]),
             Route("/api/serial/connect", connect_serial, methods=["POST"]),
             Route("/api/serial/disconnect", disconnect_serial, methods=["POST"]),
+            Route("/api/machinery/calibrate", calibrate_machinery, methods=["POST"]),
             Route("/api/config", get_config, methods=["GET"]),
             Route("/api/config", update_config, methods=["POST"]),
             WebSocketRoute("/", ws_endpoint),

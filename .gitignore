@@ -52,6 +52,7 @@ pnpm-debug.log*
 
 # Firmware build outputs
 hardware/firmware/build/
+hardware/firmware/build_*/
 hardware/firmware/**/build/
 *.uf2
 *.elf

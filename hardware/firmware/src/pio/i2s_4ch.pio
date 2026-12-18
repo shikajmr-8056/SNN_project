@@ -1,0 +1,31 @@
+; Synchronized 4-channel Philips I2S receiver for Raspberry Pi Pico 2 W (RP2350)
+; Captures two adjacent SD lines simultaneously (GP12 = MIC 1/2, GP13 = MIC 3/4)
+; using shared clocks on consecutive pins (GP10 = SCK, GP11 = WS).
+;
+; side_set pin mapping (2 bits):
+;   bit 0 = SCK (GP10)
+;   bit 1 = WS  (GP11)
+;
+; INMP441 Philips I2S timing:
+;   - WS transitions on falling edge of SCK (1 BCLK before MSB).
+;   - Data is valid on rising edge of SCK.
+;   - L/R = GND -> Left channel (WS = 0): MIC 2 (GP12), MIC 4 (GP13)
+;   - L/R = 3.3V -> Right channel (WS = 1): MIC 1 (GP12), MIC 3 (GP13)
+;   - 32 BCLKs per half-frame, 2 bits sampled per BCLK -> 64 bits (2 x uint32) per half-frame.
+;   - Total PIO clock cycles per stereo frame = 64 * 2 = 128 cycles.
+
+.program i2s_4ch
+.side_set 2
+
+.wrap_target
+    set x, 30         side 0b00   ; WS=0 (Left), SCK=0 (31 loops)
+left_loop:
+    in pins, 2        side 0b01   ; WS=0, SCK=1 (sample GP12 & GP13 simultaneously)
+    jmp x--, left_loop side 0b00  ; WS=0, SCK=0
+    in pins, 2        side 0b01   ; WS=0, SCK=1 (32nd BCLK)
+    set x, 30         side 0b10   ; WS=1 (Right), SCK=0 (WS transitions on falling edge)
+right_loop:
+    in pins, 2        side 0b11   ; WS=1, SCK=1 (sample GP12 & GP13 simultaneously)
+    jmp x--, right_loop side 0b10 ; WS=1, SCK=0
+    in pins, 2        side 0b11   ; WS=1, SCK=1 (32nd BCLK)
+.wrap

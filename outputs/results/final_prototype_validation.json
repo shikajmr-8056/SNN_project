@@ -1,0 +1,131 @@
+{
+  "generated_at": "2026-12-18T06:29:14Z",
+  "physical_pico_hardware_tested": false,
+  "physical_pico_block_reason": "No RP2350 Pico 2 W USB CDC or BOOTSEL COM device connected during automated run (only BT modems COM3/COM4 present).",
+  "firmware_artifact": {
+    "path": "hardware\\firmware\\build\\snn_pico_i2s.uf2",
+    "exists": true,
+    "size_bytes": 64000,
+    "sha256": "d25e48d9c546edb9c87e1d90dfba4a335a9683eeabc2e8d37c003bf14da432ff"
+  },
+  "mode1_alarm_siren_snn_live_eval": {
+    "test_clips_evaluated": 239,
+    "test_accuracy": 0.9289,
+    "confusion_matrix_rows_alarm_siren_bg_cols_alarm_siren_bg_unknown": [
+      [
+        44,
+        5,
+        0,
+        1
+      ],
+      [
+        2,
+        25,
+        4,
+        1
+      ],
+      [
+        1,
+        1,
+        153,
+        2
+      ]
+    ],
+    "latency_ms_mean": 30.23,
+    "latency_ms_p95": 30.83,
+    "silence_probe_outputs": [
+      "silence",
+      "silence",
+      "silence",
+      "silence",
+      "silence"
+    ],
+    "white_noise_probe_outputs": [
+      "background",
+      "background",
+      "background",
+      "background",
+      "background"
+    ]
+  },
+  "mode2_machinery_snn_live_eval": {
+    "fan": {
+      "profile_status": "experimental",
+      "clips_evaluated": 600,
+      "accuracy": 0.8533,
+      "false_alarm_rate_normal": 0.07,
+      "miss_rate_abnormal": 0.2233,
+      "confusion": {
+        "tn": 279,
+        "fp": 21,
+        "fn": 67,
+        "tp": 233
+      },
+      "latency_ms_mean": 91.69,
+      "latency_ms_p95": 223.01
+    },
+    "pump": {
+      "profile_status": "experimental",
+      "clips_evaluated": 600,
+      "accuracy": 0.8217,
+      "false_alarm_rate_normal": 0.0,
+      "miss_rate_abnormal": 0.3567,
+      "confusion": {
+        "tn": 300,
+        "fp": 0,
+        "fn": 107,
+        "tp": 193
+      },
+      "latency_ms_mean": 86.12,
+      "latency_ms_p95": 125.42
+    }
+  },
+  "calibrated_array_360_localization_synthetic": {
+    "clean": {
+      "angles_tested": 12,
+      "localized_count": 12,
+      "rejected_count": 0,
+      "mae_deg": 0.0,
+      "max_error_deg": 0.0,
+      "mean_confidence": 0.8599,
+      "mean_uncertainty_deg": 7.17
+    },
+    "snr_20db": {
+      "angles_tested": 12,
+      "localized_count": 12,
+      "rejected_count": 0,
+      "mae_deg": 0.0,
+      "max_error_deg": 0.0,
+      "mean_confidence": 0.8598,
+      "mean_uncertainty_deg": 7.17
+    },
+    "snr_10db": {
+      "angles_tested": 12,
+      "localized_count": 12,
+      "rejected_count": 0,
+      "mae_deg": 0.0,
+      "max_error_deg": 0.0,
+      "mean_confidence": 0.8596,
+      "mean_uncertainty_deg": 7.17
+    },
+    "diffuse_uncorrelated_rejected": "5/5",
+    "diffuse_max_confidence": 0.25,
+    "latency_ms_mean": 18.56,
+    "latency_ms_p95": 8.53
+  },
+  "usb_snna_decoder_benchmark": {
+    "packets_encoded": 313,
+    "packets_decoded": 313,
+    "bytes_total": 647284,
+    "decode_elapsed_ms": 106.03,
+    "decode_throughput_mb_per_sec": 5.82,
+    "target_pico_stream_kb_per_sec": 129.25
+  },
+  "cpu_budget_summary": {
+    "hop_budget_ms": 250.0,
+    "mode1_snn_mean_ms": 30.23,
+    "gcc_phat_360_mean_ms": 18.56,
+    "combined_per_hop_mean_ms": 48.79,
+    "realtime_margin_x": 5.12
+  }
+}

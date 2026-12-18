@@ -63,10 +63,19 @@ LEARNING_RATE = 1e-3
 NUM_EPOCHS = 20
 TRAIN_SPLIT = 0.8
 
-# Localization
-MIC_DISTANCE = 0.10  # metres between microphones
+# Localization (Pico 2 W + 4 x INMP441 rectangular array: 8.5 cm horizontal x 9.5 cm vertical)
+MIC_HORIZONTAL_SPACING_M = 0.085  # 8.5 cm
+MIC_VERTICAL_SPACING_M = 0.095    # 9.5 cm
+MIC_DISTANCE = MIC_HORIZONTAL_SPACING_M
 SPEED_OF_SOUND = 343.0  # m/s at ~20 C
 LOCALIZATION_METHOD = "gcc_phat"
+# Coordinates (x_right_m, y_front_m) seen from above; 0 deg = +y (Front), 90 deg = +x (Right)
+ARRAY_MIC_COORDS_M = (
+    (-MIC_HORIZONTAL_SPACING_M / 2.0, +MIC_VERTICAL_SPACING_M / 2.0),  # M1 (ch0): GP12 Right (L/R=3.3V), Front-Left
+    (+MIC_HORIZONTAL_SPACING_M / 2.0, +MIC_VERTICAL_SPACING_M / 2.0),  # M2 (ch1): GP12 Left  (L/R=GND),  Front-Right
+    (-MIC_HORIZONTAL_SPACING_M / 2.0, -MIC_VERTICAL_SPACING_M / 2.0),  # M3 (ch2): GP13 Right (L/R=3.3V), Rear-Left
+    (+MIC_HORIZONTAL_SPACING_M / 2.0, -MIC_VERTICAL_SPACING_M / 2.0),  # M4 (ch3): GP13 Left  (L/R=GND),  Rear-Right
+)
 
 # Models and experimental output locations
 MODELS_DIR = PROJECT_ROOT / "models" / "checkpoints"
@@ -77,9 +86,12 @@ EVENT_V2_MODEL_DIR = MODELS_DIR / "event_snn_v2"
 EVENT_V3_MODEL_DIR = MODELS_DIR / "event_snn_v3"
 EVENT_4CLS_MODEL_DIR = MODELS_DIR / "event_snn_4cls"
 EVENT_PRIORITY_MODEL_DIR = MODELS_DIR / "event_snn_priority"
+EVENT_V4_DISTILLED_MODEL_DIR = MODELS_DIR / "event_snn_v4_distilled"
+EVENT_HYBRID_MODEL_DIR = MODELS_DIR / "event_hybrid_snn_yamnet"
 MACHINERY_MODELS_DIR = MODELS_DIR / "machinery"
 MACHINERY_LOGMEL_MODELS_DIR = MODELS_DIR / "machinery_logmel"
 MACHINERY_SNN_MODELS_DIR = MODELS_DIR / "machinery_snn"
+MACHINERY_BASELINE_DIR = MODELS_DIR / "machinery_baseline"
 
 OUTPUTS_DIR = PROJECT_ROOT / "outputs"
 RESULTS_DIR = OUTPUTS_DIR  # legacy alias

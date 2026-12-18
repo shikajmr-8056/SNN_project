@@ -17,16 +17,18 @@ export interface HardwareGeometry {
 }
 
 export const DEFAULT_HARDWARE: HardwareGeometry = {
-  illustrative: true,
+  illustrative: false,
   mmPerUnit: 32,
-  rotationDeg: 90,
-  board: { width: 90, depth: 70, thickness: 1.6 },
+  rotationDeg: 0,
+  board: { width: 105, depth: 115, thickness: 1.6 },
   pico: { x: 0, z: 0 },
+  // Physical array spacing: 8.5 cm (85 mm) horizontal x 9.5 cm (95 mm) vertical
+  // M1 (ch0): Front-Left | M2 (ch1): Front-Right | M3 (ch2): Rear-Left | M4 (ch3): Rear-Right
   mics: [
-    { id: "M1", x: -34, z: -25 },
-    { id: "M2", x: 34, z: -25 },
-    { id: "M3", x: 34, z: 25 },
-    { id: "M4", x: -34, z: 25 },
+    { id: "M1", x: -42.5, z: -47.5 },
+    { id: "M2", x: 42.5, z: -47.5 },
+    { id: "M3", x: -42.5, z: 47.5 },
+    { id: "M4", x: 42.5, z: 47.5 },
   ],
 };
 

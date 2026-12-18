@@ -14,7 +14,7 @@ Monorepo for a real-time acoustic monitoring prototype combining **Spiking Neura
 | **Live Backend (`backend/`)** | Implemented & verified | Starlette + Uvicorn + WebSockets + `BrowserMicTransport` / `LaptopMicTransport`, `/api/serial/*` endpoints, `/api/config` monitoring mode switching, and alert hysteresis lifecycle. |
 | **Mode 1 Priority SNN (`snn/`)** | Trained & evaluated | Active 3-class `SpikingSpectroTemporalSNN` (`alarm`, `siren`, `background`; checkpoint `event_snn_priority`) trained on source-group-split ESC-50 + FSD50K (PP-verified) + UrbanSound8K + SESA + DCASE normal clips (`90.84%` held-out test accuracy). Legacy 5-class checkpoints with `impact` are archived/rejected. |
 | **Mode 2 Machinery SNN (`snn/`)** | Trained & evaluated | Per-machine supervised `SpikingConvClassifier` (`normal` vs `abnormal`; checkpoints `machinery_snn/fan` and `machinery_snn/pump`) trained on DCASE 2020 Task 2 `fan` and `pump`. Both profiles are honestly flagged `experimental` due to cross-machine-ID generalization limits (the older `MachineryAnomalyAutoencoder` was a conventional ReLU autoencoder, not an SNN). |
-| **Localization & Pico 2 W (`hardware/`)** | Hardware assembled; integration/testing pending | Single laptop mic is mono (`azimuth: null` -> `DIRECTION UNAVAILABLE`). Physical Pico 2 W + 4 x INMP441 array is assembled; RP2350 USB CDC firmware, binary decoder, and 4-mic calibration remain pending integration/testing. |
+| **Localization & Pico 2 W (`hardware/`)** | Firmware compiled & decoder verified; physical hardware pending | Single laptop mic is mono (`azimuth: null` -> `DIRECTION UNAVAILABLE`). RP2350 PIO/DMA 4-channel I2S firmware (`hardware/firmware/build/snn_pico_i2s.uf2`), `SNNA` v1 USB CDC binary decoder, and 360° SRP-PHAT localization (`8.5 cm x 9.5 cm`) are implemented and tested against mocked USB streams; physical board flashing & capture are pending USB connection. |
 
 ---
 
@@ -22,7 +22,7 @@ Monorepo for a real-time acoustic monitoring prototype combining **Spiking Neura
 
 ```text
 Laptop Microphone (mono, working now via sounddevice)
-   OR (future) 4 x INMP441 Mics ──(I2S/PIO/DMA)──► Pico 2 W ──(USB CDC)──► PicoUsbTransport
+   OR (Pico USB CDC) 4 x INMP441 Mics ──(I2S/PIO/DMA)──► Pico 2 W ──(USB CDC SNNA v1)──► PicoUsbCdcTransport
                                                                                   │
                                                                                   ▼
                                                                     Python Backend (backend/)
@@ -111,7 +111,7 @@ Then open **http://localhost:8080** in your browser.
 
 1. In the **HARDWARE LINK** panel on the dashboard:
    - **LAPTOP / USB MIC:** Captures your selected browser microphone via Web Audio (`getUserMedia`) and streams real PCM audio frames over WebSocket directly into the Python SNN backend.
-   - **PICO USB ARRAY:** Shows **Hardware assembled; Pico integration/testing pending** with port selector (`SCAN`), baud rate selector, and **CONNECT / DISCONNECT** (reports real port/decoder status until firmware & USB binary decoder are implemented).
+   - **PICO USB ARRAY:** Shows Pico serial port selector (`SCAN`), baud rate selector (`921600`), and **CONNECT / DISCONNECT**. Once flashed with `hardware/firmware/build/snn_pico_i2s.uf2` and connected via USB CDC, streams 4-channel 16 kHz `SNNA` v1 packets for live SNN classification + 360° SRP-PHAT azimuth (`azimuth_deg`, `uncertainty_deg`, `loc_confidence`). Without an attached board, reports real COM-port status/errors without simulation.
    - **SIMULATE:** Runs synthetic scripted demo traffic (`SIMULATION` badge) and is never presented as real hardware.
 2. Confirm the **Backend WebSocket address** (`ws://localhost:8765`), pick your microphone, choose **SELECT MONITORING MODE**:
    - **ALARM & SIREN PRIORITY** (Mode 1: detects `alarm`, `siren`, `background`, `unknown`)
@@ -144,14 +144,15 @@ Then open **http://localhost:8080** in your browser.
 
 ---
 
-## Future Raspberry Pi Pico 2 W Integration Pathway
+## Raspberry Pi Pico 2 W Hardware Integration & Flashing
 
 The live backend isolates audio sources behind the abstract `AudioTransport` interface (`backend/app/devices/transports/base.py`):
 
-- **Current:** `LaptopMicTransport` (`sounddevice` mono stream -> `azimuth = null`).
-- **Next hardware step:** Complete RP2350 PIO/DMA 4-channel I2S capture on Pico 2 W + INMP441 array -> framed USB CDC packets -> implement `PicoUsbTransport` feeding synced 4-channel buffers -> `acoustic_snn.localization` (GCC-PHAT TDOA) + `EventPredictor` -> same `AcousticMonitorService` -> SONAR WebSocket.
+- **Laptop fallback:** `BrowserMicTransport` / `LaptopMicTransport` (`sounddevice` mono stream -> `azimuth = null`).
+- **Pico 2 W 4-channel array (`hardware/`):** `PicoUsbCdcTransport` decodes `SNNA` v1 2,068-byte binary frames (`backend/app/devices/protocols/usb_audio.py`) from the compiled RP2350 PIO/DMA firmware (`hardware/firmware/build/snn_pico_i2s.uf2`) and feeds synchronized `(N, 4)` frames into both `EventPredictor` and `ArrayLocalizer360` (`8.5 cm x 9.5 cm` calibrated geometry).
+- **Flashing & wiring:** See [hardware/README.md](hardware/README.md) and [docs/hardware/WIRING_CONFIGURATION.md](docs/hardware/WIRING_CONFIGURATION.md).
 
-No hardware assembly, USB cable streaming, or 360° array calibration is claimed complete yet.
+Software integration (firmware `.uf2` compilation, USB `SNNA` decoder, and synthetic 4-ch localization) is verified; live physical board capture remains unverified until flashed and connected via USB cable.
 
 ---
 

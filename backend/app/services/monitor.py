@@ -2,19 +2,28 @@
 
 import asyncio
 from collections import deque
+from dataclasses import replace
 import json
+import math
 import threading
 import time
 import numpy as np
+from scipy.signal import butter, resample_poly, sosfilt, sosfilt_zi
+import torch
 
-from acoustic_snn.inference.predictor import EventPredictor
-from acoustic_snn.preprocessing.pipeline_transform import compute_rms_dbfs
+from acoustic_snn.inference.machinery_baseline import fit_normal_baseline
+from acoustic_snn.inference.predictor import EventPredictor, PredictionResult
+from acoustic_snn.localization.array_360 import ArrayLocalizer360
+from acoustic_snn.networks.hybrid_classifier import HybridSnnYamnetClassifier
+from acoustic_snn.networks.spiking_cnn import SpikingConvClassifier
+from acoustic_snn.preprocessing.pipeline_transform import compute_rms_dbfs, prepare_audio_window
+from acoustic_snn.utils.config import TARGET_SAMPLES
 from backend.app.alerts.lifecycle import EventLifecycleManager
 from backend.app.config import BackendConfig
 from backend.app.devices.transports.base import AudioTransport
 from backend.app.devices.transports.browser_mic import BrowserMicTransport
 from backend.app.devices.transports.laptop_mic import LaptopMicTransport
-from backend.app.devices.transports.pico_usb import PICO_STATUS_TEXT, PicoSerialError
+from backend.app.devices.transports.pico_usb import PICO_STATUS_TEXT, PicoSerialError, PicoUsbCdcTransport
 
 
 class AcousticMonitorService:
@@ -43,8 +52,23 @@ class AcousticMonitorService:
 
         self._ring_capacity = int(self.config.sample_rate * self.config.window_sec)
         self._ring: deque[float] = deque(maxlen=self._ring_capacity)
+        self._mc_chunks: deque[np.ndarray] = deque()
+        self._mc_samples: int = 0
+        self._mc_sample_rate: int = int(getattr(self._transport, "sample_rate", self.config.sample_rate) or self.config.sample_rate)
         self._ring_lock = threading.Lock()
         self._latest_chunk: np.ndarray = np.zeros(1024, dtype=np.float32)
+        self._localizer = ArrayLocalizer360()
+        self._ema_scores: dict[str, float] = {}
+        self._ema_alpha: float = 0.55
+        self._circ_sin: float | None = None
+        self._circ_cos: float | None = None
+        self._telem_sos_sr: int | None = None
+        self._telem_sos: np.ndarray | None = None
+        self._mc_telem_sos_sr: int | None = None
+        self._mc_telem_sos: np.ndarray | None = None
+        self._dc_hp_sos_sr: int | None = None
+        self._dc_hp_sos: np.ndarray | None = None
+        self._dc_hp_zi: np.ndarray | None = None
 
         self._clients: set = set()
         self._browser_audio_owner = None
@@ -59,11 +83,72 @@ class AcousticMonitorService:
         self._infer_task: asyncio.Task | None = None
         self._telem_task: asyncio.Task | None = None
 
+    def _highpass_telemetry(self, arr: np.ndarray, sample_rate: int, multichannel: bool = False) -> np.ndarray:
+        """Strip DC offset and subsonic (<80 Hz) rumble before RMS, waveform, and peak_hz."""
+        if arr.shape[0] < 32:
+            return arr - np.mean(arr, axis=0, keepdims=True)
+        ac = arr - np.mean(arr, axis=0, keepdims=True)
+        cutoff = min(80.0, 0.25 * float(sample_rate))
+        if multichannel:
+            if self._mc_telem_sos_sr != sample_rate or self._mc_telem_sos is None:
+                self._mc_telem_sos = butter(4, cutoff, btype="high", fs=float(sample_rate), output="sos")
+                self._mc_telem_sos_sr = sample_rate
+            return sosfilt(self._mc_telem_sos, ac, axis=0).astype(np.float32)
+        if self._telem_sos_sr != sample_rate or self._telem_sos is None:
+            self._telem_sos = butter(4, cutoff, btype="high", fs=float(sample_rate), output="sos")
+            self._telem_sos_sr = sample_rate
+        return sosfilt(self._telem_sos, ac, axis=0).astype(np.float32)
+
+    def _reset_filters_and_smoothers(self) -> None:
+        self._ema_scores.clear()
+        self._circ_sin = None
+        self._circ_cos = None
+        self._dc_hp_zi = None
+
     def _on_audio(self, chunk: np.ndarray) -> None:
-        mono = np.asarray(chunk[:, 0], dtype=np.float32)
+        arr = np.asarray(chunk, dtype=np.float32)
+        if arr.ndim == 2 and arr.shape[1] >= 4:
+            mc = np.ascontiguousarray(arr[:, :4], dtype=np.float32)
+            src_sr = int(getattr(self._transport, "sample_rate", self.config.sample_rate) or self.config.sample_rate)
+            # Remove sub-25 Hz drift on 4-ch array sum while preserving 60+ Hz siren/alarm harmonics
+            mono_raw = np.mean(mc, axis=1, dtype=np.float32)
+            if self._dc_hp_sos_sr != src_sr or self._dc_hp_sos is None or self._dc_hp_zi is None:
+                self._dc_hp_sos = butter(2, min(25.0, 0.2 * src_sr), btype="high", fs=float(src_sr), output="sos")
+                self._dc_hp_sos_sr = src_sr
+                self._dc_hp_zi = sosfilt_zi(self._dc_hp_sos) * float(mono_raw[0])
+            mono_clean, self._dc_hp_zi = sosfilt(self._dc_hp_sos, mono_raw, zi=self._dc_hp_zi)
+            mono_clean = np.asarray(mono_clean, dtype=np.float32)
+            if src_sr != self.config.sample_rate and src_sr > 0:
+                g = math.gcd(self.config.sample_rate, src_sr)
+                mono = resample_poly(mono_clean, self.config.sample_rate // g, src_sr // g).astype(np.float32)
+            else:
+                mono = mono_clean
+        else:
+            mc = None
+            src_sr = int(self.config.sample_rate)
+            mono = np.asarray(arr[:, 0] if arr.ndim == 2 else arr, dtype=np.float32)
+
+        mc_cap = int(max(src_sr, self.config.sample_rate) * self.config.window_sec)
         with self._ring_lock:
+            self._mc_sample_rate = src_sr
             self._ring.extend(mono.tolist())
             self._latest_chunk = mono
+            if mc is not None and mc.shape[0] > 0:
+                self._mc_chunks.append(mc)
+                self._mc_samples += int(mc.shape[0])
+                while self._mc_samples > mc_cap and self._mc_chunks:
+                    excess = self._mc_samples - mc_cap
+                    head = self._mc_chunks[0]
+                    if head.shape[0] <= excess:
+                        self._mc_chunks.popleft()
+                        self._mc_samples -= int(head.shape[0])
+                    else:
+                        self._mc_chunks[0] = head[excess:]
+                        self._mc_samples -= excess
+                        break
+            elif self._mc_chunks:
+                self._mc_chunks.clear()
+                self._mc_samples = 0
 
     def _schedule_broadcast(self, payload: dict) -> None:
         if not (self._loop and self._loop.is_running()):
@@ -106,6 +191,9 @@ class AcousticMonitorService:
         self.stop_capture()
         with self._ring_lock:
             self._ring.clear()
+            self._mc_chunks.clear()
+            self._mc_samples = 0
+        self._reset_filters_and_smoothers()
         self.lifecycle.reset()
         if not isinstance(new_transport, BrowserMicTransport):
             self._browser_audio_owner = None
@@ -133,6 +221,7 @@ class AcousticMonitorService:
 
     def set_machine_type(self, machine_type: str) -> None:
         self.config.machine_type = machine_type
+        self._ema_scores.clear()
         self.lifecycle.reset()
 
     def set_monitoring_mode(self, mode: str, machine_type: str | None = None) -> None:
@@ -140,6 +229,7 @@ class AcousticMonitorService:
         self.config.monitoring_mode = normalized
         if machine_type is not None:
             self.config.machine_type = machine_type
+        self._ema_scores.clear()
         self.lifecycle.reset()
         self._schedule_broadcast(self.build_status_message())
 
@@ -162,18 +252,21 @@ class AcousticMonitorService:
         else:
             mode_ready = self.predictor.is_ready
             if mode_ready:
-                is_priority = getattr(self.predictor.event_meta, "get", lambda *_: None)("mode") == "alarm_siren"
-                prefix = "PRIORITY SNN" if is_priority else "EVENT SNN"
+                is_hybrid = isinstance(self.predictor.event_model, HybridSnnYamnetClassifier)
+                meta_mode = getattr(self.predictor.event_meta, "get", lambda *_: None)("mode")
+                is_priority = meta_mode in ("alarm_siren", "priority")
+                prefix = "HYBRID YAMNET+SNN" if is_hybrid else ("PRIORITY SNN" if is_priority else "EVENT SNN")
                 model_label = f"{prefix} ({len(self.predictor.event_class_names)} CLS)"
             else:
                 model_label = "MODEL NOT READY"
-        return {
+        payload = {
             "type": "status",
             "audio_source": getattr(self._transport, "source_kind", "unknown"),
             "device": t_info.get("device") if self._connected else f"DISCONNECTED ({self._last_error or 'NO AUDIO'})",
             "channels": t_info.get("channels"),
             "sample_rate": t_info.get("sample_rate"),
             "model": model_label,
+            "scores_calibrated": self.predictor.scores_calibrated,
             "latency_ms": round(self.config.hop_sec * 1000.0, 1),
             "inference_ms": self._last_inference_ms,
             "firmware": t_info.get("firmware"),
@@ -182,18 +275,114 @@ class AcousticMonitorService:
             "monitoring_mode": mode,
             "supported_machine_types": self.predictor.supported_machine_types,
             "machine_profiles": self.predictor.machinery_statuses,
+            "calibrated_baselines": sorted(self.predictor.machinery_baselines.keys()),
             "machine_type": self.config.machine_type,
         }
+        if isinstance(self._transport, PicoUsbCdcTransport):
+            payload["usb_diagnostics"] = self._transport.diagnostics()
+        return payload
+
+    def _recent_multichannel(self, max_samples: int | None = None) -> np.ndarray | None:
+        if self._mc_samples <= 0 or not self._mc_chunks:
+            return None
+        mc = np.concatenate(list(self._mc_chunks), axis=0)
+        if max_samples is not None and mc.shape[0] > max_samples:
+            mc = mc[-max_samples:]
+        return mc
+
+    def _stabilize_event_prediction(self, pred: PredictionResult) -> PredictionResult:
+        """Apply temporal EMA smoothing across Mode 1 class scores to prevent rapid label flicker."""
+        if (
+            self.config.monitoring_mode == "machine"
+            or not pred.model_ready
+            or pred.category in (None, "silence", "unavailable")
+            or not pred.class_scores
+        ):
+            self._ema_scores.clear()
+            return pred
+
+        alpha = self._ema_alpha
+        if not self._ema_scores or set(self._ema_scores.keys()) != set(pred.class_scores.keys()):
+            smoothed = {k: float(v) for k, v in pred.class_scores.items()}
+        else:
+            smoothed = {
+                k: alpha * float(pred.class_scores[k]) + (1.0 - alpha) * float(self._ema_scores[k])
+                for k in pred.class_scores
+            }
+        total = sum(smoothed.values())
+        if total > 0:
+            smoothed = {k: round(v / total, 4) for k, v in smoothed.items()}
+        self._ema_scores = smoothed
+
+        ranked = sorted(smoothed.items(), key=lambda kv: kv[1], reverse=True)
+        top1_label, top1_score = ranked[0]
+        top2_score = ranked[1][1] if len(ranked) > 1 else 0.0
+        margin = top1_score - top2_score
+        if (
+            top1_score < self.predictor.unknown_confidence_threshold
+            or margin < self.predictor.unknown_margin_threshold
+        ):
+            return replace(
+                pred,
+                category="unknown",
+                score=float(top1_score),
+                class_scores=smoothed,
+                reason=f"Smoothed uncertain (top={top1_label}:{top1_score:.2f}, margin={margin:.2f})",
+            )
+        return replace(
+            pred,
+            category=top1_label,
+            score=float(top1_score),
+            class_scores=smoothed,
+            reason=f"Smoothed classification: {top1_label}",
+        )
+
+    def _smooth_direction(self, azimuth_deg: float | None, confidence: float, uncertainty_deg: float | None) -> float | None:
+        """Apply circular EMA smoothing strictly across reliable consecutive directional frames."""
+        if azimuth_deg is None or confidence < 0.30 or (uncertainty_deg is not None and uncertainty_deg > 50.0):
+            # Never emit a stale angle when current localization is unavailable or ambiguous
+            self._circ_sin = None
+            self._circ_cos = None
+            return None
+        rad = math.radians(azimuth_deg)
+        s_new, c_new = math.sin(rad), math.cos(rad)
+        if self._circ_sin is None or self._circ_cos is None:
+            self._circ_sin, self._circ_cos = s_new, c_new
+            return round(azimuth_deg % 360.0, 1)
+        prev_deg = math.degrees(math.atan2(self._circ_sin, self._circ_cos)) % 360.0
+        jump = abs((azimuth_deg - prev_deg + 180.0) % 360.0 - 180.0)
+        if jump > 65.0:
+            self._circ_sin, self._circ_cos = s_new, c_new
+        else:
+            beta = 0.45
+            self._circ_sin = beta * s_new + (1.0 - beta) * self._circ_sin
+            self._circ_cos = beta * c_new + (1.0 - beta) * self._circ_cos
+        smoothed = math.degrees(math.atan2(self._circ_sin, self._circ_cos)) % 360.0
+        return round(smoothed, 1)
 
     def _compute_telemetry(self) -> dict | None:
         with self._ring_lock:
             if len(self._ring) < 256:
                 return None
-            # Latest 1024 samples for responsive spectrum & waveform
-            buf = np.array(list(self._ring)[-1024:], dtype=np.float32)
+            # Pull up to 4096 samples for clean 80 Hz HPF settling, then inspect the latest 1024
+            raw_mono = np.array(list(self._ring)[-4096:], dtype=np.float32)
+            mc_sr = self._mc_sample_rate
+            mc_tail_raw = self._recent_multichannel(max(2048, int(0.2 * mc_sr))) if getattr(self._transport, "channels", 1) == 4 else None
+
+        buf_hp = self._highpass_telemetry(raw_mono, self.config.sample_rate, multichannel=False)
+        buf = buf_hp[-1024:]
 
         db = compute_rms_dbfs(buf)
         level = float(np.clip((db + 60.0) / 60.0, 0.0, 1.0))
+        if mc_tail_raw is not None and mc_tail_raw.shape[0] >= 256 and mc_tail_raw.shape[1] == 4:
+            mc_hp = self._highpass_telemetry(mc_tail_raw, mc_sr, multichannel=True)
+            mc_win = mc_hp[-min(len(mc_hp), max(1024, int(0.064 * mc_sr))):]
+            mics = [
+                float(np.clip((compute_rms_dbfs(mc_win[:, ch]) + 60.0) / 60.0, 0.0, 1.0))
+                for ch in range(4)
+            ]
+        else:
+            mics = [level]
 
         # 64-bin normalized magnitude spectrum
         win = np.hanning(len(buf))
@@ -224,32 +413,123 @@ class AcousticMonitorService:
             "db": round(db, 2),
             "spectrum": spectrum,
             "waveform": waveform,
-            "mics": [level],
+            "mics": mics,
             "peak_hz": round(peak_hz, 1) if peak_hz is not None else None,
             "centroid_hz": round(centroid_hz, 1) if centroid_hz is not None else None,
             "snr_db": None,
         }
 
+    def calibrate_machinery_baseline(self, machine_type: str, seconds: float = 8.0, label: str = "") -> dict:
+        """Record normal machine audio from the active source and fit/persist a baseline profile."""
+        if not self._connected:
+            raise RuntimeError("Audio source is disconnected; connect microphone or Pico before calibration.")
+        if machine_type not in self.predictor.machinery_models:
+            raise ValueError(f"Unsupported machine profile '{machine_type}'.")
+        model_obj, m_meta, m_stats = self.predictor.machinery_models[machine_type]
+        if not isinstance(model_obj, SpikingConvClassifier):
+            raise ValueError(f"Baseline calibration requires a SpikingConvClassifier model for '{machine_type}'.")
+
+        clips: list[np.ndarray] = []
+        deadline = time.monotonic() + max(2.0, float(seconds))
+        while time.monotonic() <= deadline:
+            with self._ring_lock:
+                buf = np.array(self._ring, dtype=np.float32)
+            if len(buf) >= self.config.sample_rate:
+                win = prepare_audio_window(buf, self.config.sample_rate, self.config.sample_rate, TARGET_SAMPLES)
+                if compute_rms_dbfs(win) >= self.config.silence_db_threshold:
+                    clips.append(win)
+            if time.monotonic() >= deadline and len(clips) >= 2:
+                break
+            time.sleep(0.5)
+
+        if len(clips) < 2:
+            raise RuntimeError("Insufficient active machine audio captured (signal too quiet or stream too short).")
+
+        rate_scale = float((m_meta.get("decision_thresholds") or {}).get("rate_logit_scale", 4.0))
+        profile = fit_normal_baseline(
+            machine_type=machine_type,
+            net=model_obj,
+            stats=m_stats,
+            normal_clips=clips,
+            rate_scale=rate_scale,
+            k_sigma=2.3,
+            supervised_blend=0.20,
+            machine_label=label or f"{machine_type} (live calibrated)",
+        )
+        saved_path = profile.save(self.predictor.machinery_baseline_dir)
+        self.predictor._load_machinery_models()
+        self.set_monitoring_mode("machine", machine_type)
+        return {
+            "machine_type": machine_type,
+            "num_windows": profile.num_calibration_clips,
+            "normal_rms_median_db": round(profile.normal_rms_median, 2),
+            "dist_threshold": round(profile.dist_threshold, 4),
+            "saved_path": str(saved_path),
+        }
+
     def run_single_inference(self) -> tuple[dict, str | None]:
-        """Run one SNN + lifecycle step on the current ring buffer (also used in tests)."""
+        """Run one SNN + lifecycle step (plus 4-ch GCC-PHAT localization & steered beamforming when active)."""
         if not self._connected:
             out = self.lifecycle.disconnect_output(self._last_error or "Microphone disconnected")
             return out.to_detection_message(), None
 
         with self._ring_lock:
             buf = np.array(self._ring, dtype=np.float32)
+            mc_sr = self._mc_sample_rate
+            mc_buf = self._recent_multichannel() if getattr(self._transport, "supports_direction", False) else None
 
         mtype = None if self.config.machine_type in ("", "none", None) else self.config.machine_type
         t0 = time.perf_counter()
-        pred = self.predictor.predict_window(
-            buf,
+
+        azimuth: float | None = None
+        uncertainty: float | None = None
+        loc_confidence: float | None = None
+        cls_buf = buf
+        if mc_buf is not None and mc_buf.shape[0] >= int(0.25 * mc_sr):
+            mc_hp = self._highpass_telemetry(mc_buf[-min(mc_buf.shape[0], 4096) :], mc_sr, multichannel=True)
+            if compute_rms_dbfs(mc_hp) >= self.config.silence_db_threshold:
+                loc = self._localizer.localize(mc_buf, mc_sr)
+                loc_confidence = round(float(loc.confidence), 4)
+                azimuth = self._smooth_direction(loc.azimuth_deg, float(loc.confidence), loc.uncertainty_deg)
+                uncertainty = loc.uncertainty_deg if azimuth is not None else None
+                bf_mono = self._localizer.beamform_mono(
+                    mc_buf,
+                    mc_sr,
+                    azimuth_deg=loc.azimuth_deg,
+                    confidence=float(loc.confidence),
+                    range_m=loc.steered_range_m,
+                )
+                if mc_sr != self.config.sample_rate and mc_sr > 0:
+                    g = math.gcd(self.config.sample_rate, mc_sr)
+                    bf_mono = resample_poly(bf_mono, self.config.sample_rate // g, mc_sr // g).astype(np.float32)
+                # Strip sub-80 Hz INMP441 MEMS drift before silence gating & AGC so DC/16 Hz rumble cannot trigger false alerts
+                cls_buf = self._highpass_telemetry(bf_mono, self.config.sample_rate, multichannel=False)
+            else:
+                self._circ_sin = None
+                self._circ_cos = None
+        else:
+            self._circ_sin = None
+            self._circ_cos = None
+
+        raw_pred = self.predictor.predict_window(
+            cls_buf,
             self.config.sample_rate,
             machine_type=mtype,
             monitoring_mode=self.config.monitoring_mode,
         )
+        pred = self._stabilize_event_prediction(raw_pred)
+        if pred.category in ("silence", "unavailable") or pred.rms_db < self.config.silence_db_threshold:
+            azimuth = None
+            uncertainty = None
+            loc_confidence = None
+
         self._last_inference_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-        azimuth = None  # Single laptop microphone cannot measure direction
-        out, log_msg = self.lifecycle.step(pred, azimuth=azimuth)
+        out, log_msg = self.lifecycle.step(
+            pred,
+            azimuth=azimuth,
+            uncertainty=uncertainty,
+            loc_confidence=loc_confidence,
+        )
         msg = out.to_detection_message()
         self._latest_detection = msg
         return msg, log_msg
@@ -269,11 +549,16 @@ class AcousticMonitorService:
 
     async def _telemetry_loop(self) -> None:
         interval = 1.0 / max(self.config.telemetry_hz, 1.0)
+        last_status = 0.0
         while self._running:
             if self._connected:
                 msg = self._compute_telemetry()
                 if msg is not None:
                     await self._broadcast(msg)
+                now = time.monotonic()
+                if (now - last_status) >= 1.0 and self._clients:
+                    last_status = now
+                    await self._broadcast(self.build_status_message())
             await asyncio.sleep(interval)
 
     async def _inference_loop(self) -> None:

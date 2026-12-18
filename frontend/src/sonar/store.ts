@@ -4,11 +4,10 @@ import { applyFrontOffset, directionLabel, formatAzimuth } from "./angles";
 import { CATEGORY_META } from "./categories";
 import { TRANSPORTS, type DataSource, type LinkPhase } from "./link";
 import { live, resetLive, MAX_MICS } from "./live";
-import { SimulatorSource } from "./simulator";
 import { isThemeId, type ThemeId } from "./themes";
 import { backendMessage, type Category, type Detection, type MonitoringMode } from "./types";
 
-export type LinkState = "offline" | "connecting" | "live" | "sim";
+export type LinkState = "offline" | "connecting" | "live";
 
 export interface Settings {
   transport: string;
@@ -53,6 +52,17 @@ export interface DeviceStatus {
   supportedMachineTypes: string[];
   machineProfiles: Record<string, string>;
   machineType: string | null;
+  usbDiagnostics?: {
+    port: string | null;
+    baudrate: number | null;
+    sampleRate: number | null;
+    channels: number | null;
+    packetsOk: number;
+    bytesOk: number;
+    crcErrors: number;
+    syncLosses: number;
+    droppedPackets: number;
+  } | null;
 }
 
 export interface TermLine {
@@ -91,7 +101,7 @@ const DEFAULT_SETTINGS: Settings = {
   frontOffset: 0,
   sensitivity: 1,
   unknownBelow: 0,
-  lowLocThreshold: 0.4,
+  lowLocThreshold: 0.28,
   staleSec: 2,
   idleMotion: true,
   showHistory: true,
@@ -218,14 +228,16 @@ export function ingest(raw: unknown): void {
       category = "unknown";
       thresholded = true;
     }
-    const azimuth = m.azimuth != null && category !== "silence" ? applyFrontOffset(m.azimuth, s.frontOffset) : null;
     const locQuality = m.loc_confidence ?? null;
+    const lowLoc = locQuality !== null && locQuality < s.lowLocThreshold;
+    // Reject low-confidence localization uniformly so radar, event card, and active alert stay synchronized.
+    const azimuth = m.azimuth != null && category !== "silence" && !lowLoc ? applyFrontOffset(m.azimuth, s.frontOffset) : null;
     const det: Detection = {
       category,
       thresholded,
       confidence,
       azimuth,
-      uncertainty: m.uncertainty ?? null,
+      uncertainty: azimuth === null ? null : (m.uncertainty ?? null),
       locQuality,
       intensityDb: m.intensity_db ?? null,
       durationMs: m.duration_ms ?? null,
@@ -248,7 +260,7 @@ export function ingest(raw: unknown): void {
     live.category = category;
     live.azimuth = azimuth;
     live.uncertainty = azimuth === null ? null : det.uncertainty;
-    live.lowLoc = locQuality !== null && locQuality < s.lowLocThreshold;
+    live.lowLoc = lowLoc;
     if (azimuth !== null) {
       live.directionAt = now;
       if (now - historyAt > 500) {
@@ -292,6 +304,19 @@ export function ingest(raw: unknown): void {
         supportedMachineTypes: m.supported_machine_types ?? [],
         machineProfiles: m.machine_profiles ?? {},
         machineType: m.machine_type ?? null,
+        usbDiagnostics: m.usb_diagnostics
+          ? {
+              port: m.usb_diagnostics.port ?? null,
+              baudrate: m.usb_diagnostics.baudrate ?? null,
+              sampleRate: m.usb_diagnostics.sample_rate ?? null,
+              channels: m.usb_diagnostics.channels ?? null,
+              packetsOk: m.usb_diagnostics.packets_ok ?? 0,
+              bytesOk: m.usb_diagnostics.bytes_ok ?? 0,
+              crcErrors: m.usb_diagnostics.crc_errors ?? 0,
+              syncLosses: m.usb_diagnostics.sync_losses ?? 0,
+              droppedPackets: m.usb_diagnostics.dropped_packets ?? 0,
+            }
+          : null,
       },
     });
     return;
@@ -320,7 +345,7 @@ export function disconnect(): void {
   log("DATA LINK CLOSED.");
 }
 
-function open(next: DataSource, mode: "live" | "sim", name: string): void {
+function open(next: DataSource, name: string): void {
   if (source) source.stop();
   clearSignal();
   source = next;
@@ -332,8 +357,8 @@ function open(next: DataSource, mode: "live" | "sim", name: string): void {
     onPhase: (phase: LinkPhase, detail) => {
       if (source !== next) return;
       if (phase === "open") {
-        set({ link: mode, linkDetail: "" });
-        log(mode === "sim" ? "SIMULATION RUNNING. SYNTHETIC DATA - NOT FROM HARDWARE." : "DATA LINK ESTABLISHED. AWAITING BACKEND FRAMES.");
+        set({ link: "live", linkDetail: "" });
+        log("DATA LINK ESTABLISHED. AWAITING BACKEND FRAMES.");
       } else if (phase === "connecting") {
         set({ link: "connecting", linkDetail: "" });
       } else if (phase === "retrying") {
@@ -354,7 +379,7 @@ export function connect(): void {
   const s = state.settings;
   const t = TRANSPORTS.find((x) => x.id === s.transport) ?? TRANSPORTS[0];
   if (!t) return;
-  if (t.id === "mic") {
+  if (t.id === "mic" || t.id === "serial") {
     try {
       const u = new URL(s.address);
       const origin = `${u.protocol === "wss:" ? "https:" : "http:"}//${u.host}`;
@@ -379,10 +404,7 @@ export function connect(): void {
       : t.id === "mic"
         ? `${t.label}${s.micDeviceId ? "" : " DEFAULT"}`
         : `${t.label} ${s.address}`;
-  open(t.create(target, s.address), "live", label);
-}
-export function startSimulation(): void {
-  open(new SimulatorSource(), "sim", "SIMULATOR");
+  open(t.create(target, s.address), label);
 }
 
 // ---- alerts and UI --------------------------------------------------------------------------

@@ -1,0 +1,144 @@
+{
+  "captured_at": "2026-12-18T07:16:38Z",
+  "port": "COM13",
+  "baudrate": 921600,
+  "offline_reanalysis": true,
+  "exports": {
+    "interleaved_wav": "outputs\\diagnostics\\reanalyzed_com13\\raw_4ch_interleaved.wav",
+    "mono_wavs": [
+      "outputs\\diagnostics\\reanalyzed_com13\\mic1_ch0.wav",
+      "outputs\\diagnostics\\reanalyzed_com13\\mic2_ch1.wav",
+      "outputs\\diagnostics\\reanalyzed_com13\\mic3_ch2.wav",
+      "outputs\\diagnostics\\reanalyzed_com13\\mic4_ch3.wav"
+    ],
+    "waveform_plot": "outputs\\diagnostics\\reanalyzed_com13\\waveforms_4ch.png",
+    "spectrum_plot": "outputs\\diagnostics\\reanalyzed_com13\\spectra_4ch.png"
+  },
+  "channel_stats": [
+    {
+      "channel": 0,
+      "label": "MIC 1 (ch0)",
+      "dc_offset_int16": -1.74,
+      "rms_raw_norm": 0.00389,
+      "rms_bp_220_6800_norm": 0.00158,
+      "rms_bp_220_6800_dbfs": -56.0,
+      "peak_abs_int16": 577,
+      "clipped_samples": 0,
+      "unique_vals_in_first_1s": 515,
+      "dominant_hz_ac": 1.0,
+      "dominant_hz_bp": 643.5
+    },
+    {
+      "channel": 1,
+      "label": "MIC 2 (ch1)",
+      "dc_offset_int16": -2.15,
+      "rms_raw_norm": 0.00426,
+      "rms_bp_220_6800_norm": 0.0015,
+      "rms_bp_220_6800_dbfs": -56.47,
+      "peak_abs_int16": 537,
+      "clipped_samples": 0,
+      "unique_vals_in_first_1s": 649,
+      "dominant_hz_ac": 1.0,
+      "dominant_hz_bp": 538.75
+    },
+    {
+      "channel": 2,
+      "label": "MIC 3 (ch2)",
+      "dc_offset_int16": -9.1,
+      "rms_raw_norm": 0.00936,
+      "rms_bp_220_6800_norm": 0.00144,
+      "rms_bp_220_6800_dbfs": -56.81,
+      "peak_abs_int16": 1106,
+      "clipped_samples": 0,
+      "unique_vals_in_first_1s": 632,
+      "dominant_hz_ac": 0.75,
+      "dominant_hz_bp": 643.5
+    },
+    {
+      "channel": 3,
+      "label": "MIC 4 (ch3)",
+      "dc_offset_int16": 12.62,
+      "rms_raw_norm": 0.02815,
+      "rms_bp_220_6800_norm": 0.0015,
+      "rms_bp_220_6800_dbfs": -56.45,
+      "peak_abs_int16": 3107,
+      "clipped_samples": 0,
+      "unique_vals_in_first_1s": 3152,
+      "dominant_hz_ac": 1.25,
+      "dominant_hz_bp": 1002.25
+    }
+  ],
+  "pair_gcc_phat_active_slice": [
+    {
+      "pair": "ch0-ch1",
+      "lag0_bp_pearson": 0.2092,
+      "gcc_phat_peak": 0.2867,
+      "lag_samples": 4.103,
+      "lag_us": 256.5,
+      "duplicate_suspect": false
+    },
+    {
+      "pair": "ch0-ch2",
+      "lag0_bp_pearson": 0.729,
+      "gcc_phat_peak": 0.346,
+      "lag_samples": -0.84,
+      "lag_us": -52.5,
+      "duplicate_suspect": false
+    },
+    {
+      "pair": "ch0-ch3",
+      "lag0_bp_pearson": 0.1973,
+      "gcc_phat_peak": 0.207,
+      "lag_samples": 4.196,
+      "lag_us": 262.3,
+      "duplicate_suspect": false
+    },
+    {
+      "pair": "ch1-ch2",
+      "lag0_bp_pearson": 0.1302,
+      "gcc_phat_peak": 0.2543,
+      "lag_samples": -5.536,
+      "lag_us": -346.0,
+      "duplicate_suspect": false
+    },
+    {
+      "pair": "ch1-ch3",
+      "lag0_bp_pearson": 0.704,
+      "gcc_phat_peak": 0.2313,
+      "lag_samples": -0.314,
+      "lag_us": -19.6,
+      "duplicate_suspect": false
+    },
+    {
+      "pair": "ch2-ch3",
+      "lag0_bp_pearson": 0.2052,
+      "gcc_phat_peak": 0.2293,
+      "lag_samples": 4.63,
+      "lag_us": 289.4,
+      "duplicate_suspect": false
+    }
+  ],
+  "triangle_closure_residuals_us": {
+    "loop_013_us": -25.5,
+    "loop_023_us": -25.4,
+    "loop_012_us": -37.1,
+    "loop_123_us": -37.0
+  },
+  "localization_estimate_active_slice": {
+    "azimuth_deg": 260.0,
+    "uncertainty_deg": 22.0,
+    "confidence": 0.484,
+    "peak_coherence": 0.1293,
+    "steered_range_m": null,
+    "peak_to_sidelobe": 1.511,
+    "fit_agreement": 1.0,
+    "pair_lags_us": [
+      257.2,
+      -46.9,
+      255.9,
+      -346.3,
+      -25.0,
+      285.0
+    ]
+  }
+}

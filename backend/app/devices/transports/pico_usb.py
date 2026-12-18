@@ -1,12 +1,15 @@
-"""Pico 2 W USB CDC 4-channel interface, serial port enumeration, and status reporting."""
+"""Pico 2 W USB CDC 4-channel binary serial transport, port enumeration, and diagnostics."""
 
 from dataclasses import asdict, dataclass
 import sys
+import threading
+import time
 
+from backend.app.devices.protocols.usb_audio import UsbAudioStreamDecoder
 from backend.app.devices.transports.base import AudioTransport
 
 
-PICO_STATUS_TEXT = "Hardware assembled; Pico integration/testing pending"
+PICO_STATUS_TEXT = "Firmware ready (snn_pico_i2s.uf2) & USB decoder active; connect flashed Pico 2 W"
 
 
 @dataclass
@@ -19,7 +22,7 @@ class SerialPortInfo:
 def list_serial_ports() -> list[SerialPortInfo]:
     """
     Enumerate available host serial ports using pyserial if installed, with a native
-    Windows Registry (HARDWARE\\DEVICEMAP\\SERIALCOMM) fallback when pyserial is absent.
+    Windows Registry (HARDWARE\\DEVICEMAP\\SERIALCOMM) fallback.
     """
     ports_by_name: dict[str, SerialPortInfo] = {}
 
@@ -70,12 +73,11 @@ class PicoSerialError(RuntimeError):
 
 class PicoUsbCdcTransport(AudioTransport):
     """
-    Transport interface for Raspberry Pi Pico 2 W + 4 x INMP441 microphones over USB CDC serial.
+    Real 4-channel USB CDC serial audio transport for Raspberry Pi Pico 2 W (`snn_pico_i2s.uf2`).
 
-    Inspection status:
-      - Hardware is physically assembled per user report.
-      - Firmware under hardware/firmware/ currently only contains 0-byte pico_blink.
-      - Binary USB CDC packet decoder is not yet implemented.
+    Reads framed `SNNA` v1 binary packets (4 ch @ 16 kHz, 16-bit LE PCM, CRC-16/CCITT),
+    delivers `(frames, 4)` float32 chunks preserving inter-microphone timing for GCC-PHAT
+    localization, and exposes packet-loss / CRC diagnostics.
     """
 
     source_kind = "pico_usb_cdc"
@@ -83,9 +85,40 @@ class PicoUsbCdcTransport(AudioTransport):
     sample_rate = 16000
     supports_direction = True
 
-    def __init__(self, port: str = "", baudrate: int = 115200):
+    def __init__(
+        self,
+        port: str = "",
+        baudrate: int = 115200,
+        *,
+        serial_factory=None,
+        no_data_timeout_sec: float = 4.0,
+    ):
         self.port = port.strip()
         self.baudrate = int(baudrate)
+        self._serial_factory = serial_factory
+        self._no_data_timeout_sec = float(no_data_timeout_sec)
+
+        self.decoder = UsbAudioStreamDecoder()
+        self._ser = None
+        self._thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
+        self._on_audio = None
+        self._on_error = None
+        self._connected_at: float = 0.0
+        self._warned_no_stream = False
+
+    def _open_serial(self):
+        if self._serial_factory is not None:
+            return self._serial_factory(self.port, self.baudrate, timeout=0.05)
+        try:
+            import serial  # type: ignore
+        except ImportError as exc:
+            raise PicoSerialError(
+                "PYSERIAL NOT INSTALLED IN BACKEND VENV",
+                status_code=500,
+                code="PYSERIAL_MISSING",
+            ) from exc
+        return serial.Serial(self.port, self.baudrate, timeout=0.05)
 
     def start(self, on_audio, on_error) -> None:
         if not self.port:
@@ -99,49 +132,112 @@ class PicoUsbCdcTransport(AudioTransport):
                 code="PORT_NOT_FOUND",
             )
 
-        # Verify OS serial port availability when pyserial is installed so port-in-use
-        # and access errors are reported accurately before decoder handoff.
         try:
-            import serial  # type: ignore
-
-            try:
-                ser = serial.Serial(self.port, self.baudrate, timeout=0.2)
-                ser.close()
-            except Exception as exc:
-                msg = str(exc)
-                low = msg.lower()
-                if "permission" in low or "access" in low or "busy" in low or "in use" in low:
-                    raise PicoSerialError(
-                        f"SERIAL PORT IN USE OR ACCESS DENIED ({self.port})",
-                        status_code=409,
-                        code="PORT_IN_USE",
-                    ) from exc
+            ser = self._open_serial()
+        except PicoSerialError:
+            raise
+        except Exception as exc:
+            msg = str(exc)
+            low = msg.lower()
+            if "permission" in low or "access" in low or "busy" in low or "in use" in low:
                 raise PicoSerialError(
-                    f"SERIAL CONNECTION FAILED ({self.port} @ {self.baudrate}): {msg}",
-                    status_code=502,
-                    code="CONNECTION_FAILED",
+                    f"SERIAL PORT IN USE OR ACCESS DENIED ({self.port})",
+                    status_code=409,
+                    code="PORT_IN_USE",
                 ) from exc
-        except ImportError:
+            raise PicoSerialError(
+                f"SERIAL CONNECTION FAILED ({self.port} @ {self.baudrate}): {msg}",
+                status_code=502,
+                code="CONNECTION_FAILED",
+            ) from exc
+
+        try:
+            if hasattr(ser, "dtr"):
+                ser.dtr = True
+            if hasattr(ser, "reset_input_buffer"):
+                ser.reset_input_buffer()
+        except Exception:
             pass
 
-        raise PicoSerialError(
-            f"{PICO_STATUS_TEXT} — Pico USB CDC firmware and binary audio decoder are not yet implemented "
-            f"(selected {self.port} @ {self.baudrate} baud).",
-            status_code=501,
-            code="DECODER_NOT_IMPLEMENTED",
-        )
+        self.decoder.reset()
+        self._ser = ser
+        self._on_audio = on_audio
+        self._on_error = on_error
+        self._connected_at = time.monotonic()
+        self._warned_no_stream = False
+        self._stop_event.clear()
+
+        self._thread = threading.Thread(target=self._read_loop, name=f"pico-usb-{self.port}", daemon=True)
+        self._thread.start()
+
+    def _read_loop(self) -> None:
+        ser = self._ser
+        while not self._stop_event.is_set() and ser is not None:
+            try:
+                waiting = getattr(ser, "in_waiting", 0)
+                to_read = max(2068, int(waiting)) if waiting else 2068
+                chunk = ser.read(to_read)
+            except Exception as exc:
+                if not self._stop_event.is_set() and self._on_error is not None:
+                    self._on_error(f"PICO USB SERIAL DISCONNECTED ({self.port}): {exc}")
+                break
+
+            if chunk:
+                packets = self.decoder.feed(chunk)
+                for pkt in packets:
+                    self.sample_rate = pkt.sample_rate
+                    self.channels = pkt.channels
+                    if self._on_audio is not None:
+                        self._on_audio(pkt.audio)
+            else:
+                if (
+                    not self._warned_no_stream
+                    and self.decoder.packets_ok == 0
+                    and (time.monotonic() - self._connected_at) > self._no_data_timeout_sec
+                ):
+                    self._warned_no_stream = True
+                    if self._on_error is not None:
+                        self._on_error(
+                            f"NO SNNA AUDIO PACKETS ON {self.port} — VERIFY PICO FIRMWARE & USB CONNECTION"
+                        )
+                    break
+                time.sleep(0.005)
 
     def stop(self) -> None:
-        return None
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+        self._thread = None
+        if self._ser is not None:
+            try:
+                self._ser.close()
+            except Exception:
+                pass
+            self._ser = None
+
+    def diagnostics(self) -> dict:
+        return {
+            "port": self.port,
+            "baudrate": self.baudrate,
+            "sample_rate": self.sample_rate,
+            "channels": self.channels,
+            "packets_ok": self.decoder.packets_ok,
+            "bytes_ok": self.decoder.bytes_ok,
+            "crc_errors": self.decoder.crc_errors,
+            "sync_losses": self.decoder.sync_losses,
+            "dropped_packets": self.decoder.dropped_packets,
+            "last_flags": self.decoder.last_flags,
+        }
 
     def status_payload(self) -> dict:
         port_label = self.port or "UNSELECTED"
         return {
             "device": f"Pico 2 W USB Array ({port_label} @ {self.baudrate})",
-            "channels": 4,
+            "channels": self.channels,
             "sample_rate": self.sample_rate,
-            "firmware": None,
+            "firmware": "snn_pico_i2s (SNNA v1)" if self.decoder.packets_ok > 0 else "snn_pico_i2s (awaiting stream)",
             "pico_status": PICO_STATUS_TEXT,
+            "diagnostics": self.diagnostics(),
         }
 
 

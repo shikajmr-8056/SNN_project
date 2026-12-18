@@ -50,6 +50,10 @@ class SpikingConvClassifier(nn.Module):
         self.lif_out = snn.Leaky(beta=min(0.95, self.beta + 0.05), spike_grad=sg)
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        spk_out, mem_out, _ = self.forward_with_latent(x)
+        return spk_out, mem_out
+
+    def forward_with_latent(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Args:
             x: Feature tensor of shape `(batch, in_channels, time_steps)`.
@@ -57,6 +61,7 @@ class SpikingConvClassifier(nn.Module):
         Returns:
             spk_out: Output spike train `(time_steps, batch, output_size)` in `{0, 1}`.
             mem_out: Output membrane potential trace `(time_steps, batch, output_size)`.
+            latent_rate: Mean `lif3` firing-rate embedding `(batch, hidden_channels)`.
         """
         steps = x.shape[2]
 
@@ -81,16 +86,18 @@ class SpikingConvClassifier(nn.Module):
         h3 = self.bn3(self.conv3(spk2))
         m3 = self.lif3.init_leaky()
         m_out = self.lif_out.init_leaky()
-        spk_out_rec, mem_out_rec = [], []
+        spk3_rec, spk_out_rec, mem_out_rec = [], [], []
         for t in range(steps):
             s3, m3 = self.lif3(h3[:, :, t], m3)
             if self.dropout > 0.0 and self.training:
                 s3 = F.dropout(s3, p=self.dropout, training=True)
             so, m_out = self.lif_out(self.fc(s3), m_out)
+            spk3_rec.append(s3)
             spk_out_rec.append(so)
             mem_out_rec.append(m_out)
 
-        return torch.stack(spk_out_rec), torch.stack(mem_out_rec)
+        latent_rate = torch.stack(spk3_rec).mean(dim=0)
+        return torch.stack(spk_out_rec), torch.stack(mem_out_rec), latent_rate
 
 
 class SpikingSpectroTemporalSNN(nn.Module):
@@ -143,6 +150,7 @@ class SpikingSpectroTemporalSNN(nn.Module):
 
         feat_dim = c3 * 8
         lif_hidden = max(96, c3)
+        self.lif_hidden = lif_hidden
         self.fc_in = nn.Linear(feat_dim, lif_hidden)
         self.lif1 = snn.Leaky(beta=self.beta, threshold=threshold, learn_beta=True, learn_threshold=True, spike_grad=sg)
         self.fc_out = nn.Linear(lif_hidden, self.output_size)
@@ -156,6 +164,11 @@ class SpikingSpectroTemporalSNN(nn.Module):
             spk_out: `(T_steps, batch, output_size)` binary LIF spikes
             mem_out: `(T_steps, batch, output_size)` membrane potentials
         """
+        spk_out, mem_out, _ = self.forward_with_features(x)
+        return spk_out, mem_out
+
+    def forward_with_features(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Run SNN and also return mean hidden LIF (`lif1`) spike-rate representation."""
         b, _, t_len = x.shape
         x2d = x.view(b, 2, self.n_mels, t_len)
         feat = self.backbone(x2d)              # (B, c3, 8, steps)
@@ -164,17 +177,19 @@ class SpikingSpectroTemporalSNN(nn.Module):
 
         m1 = self.lif1.init_leaky()
         m_out = self.lif_out.init_leaky()
-        spk_out_rec, mem_out_rec = [], []
+        s1_rec, spk_out_rec, mem_out_rec = [], [], []
         for t in range(steps):
             frame_feat = seq[:, :, t]
             if self.dropout > 0.0 and self.training:
                 frame_feat = F.dropout(frame_feat, p=self.dropout, training=True)
             s1, m1 = self.lif1(self.fc_in(frame_feat), m1)
+            s1_rec.append(s1)
             if self.dropout > 0.0 and self.training:
                 s1 = F.dropout(s1, p=self.dropout, training=True)
             so, m_out = self.lif_out(self.fc_out(s1), m_out)
             spk_out_rec.append(so)
             mem_out_rec.append(m_out)
 
-        return torch.stack(spk_out_rec), torch.stack(mem_out_rec)
+        lif1_rate = torch.stack(s1_rec).mean(dim=0)
+        return torch.stack(spk_out_rec), torch.stack(mem_out_rec), lif1_rate
 

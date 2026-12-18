@@ -857,6 +857,9 @@
     white-space: nowrap;
     will-change: transform;
   }
+  .event-label:empty {
+    display: none;
+  }
   .event-label b {
     display: block;
     font-weight: normal;

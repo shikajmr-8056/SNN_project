@@ -31,6 +31,8 @@ class LifecycleOutput:
     hardware_connected: bool
     model_ready: bool
     azimuth: float | None          # None for mono laptop microphone
+    uncertainty: float | None = None
+    loc_confidence: float | None = None
     secondary_events: list[dict] = field(default_factory=list)
     class_scores: dict[str, float] = field(default_factory=dict)
     reason: str = ""
@@ -58,8 +60,8 @@ class LifecycleOutput:
             "confidence": self.confidence,
             "scores_calibrated": self.scores_calibrated,
             "azimuth": self.azimuth,
-            "uncertainty": None,
-            "loc_confidence": None,
+            "uncertainty": self.uncertainty,
+            "loc_confidence": self.loc_confidence,
             "intensity_db": self.rms_db,
             "spike_rate": self.spike_rate_hz,
             "machine_type": self.machine_type,
@@ -103,6 +105,10 @@ def _display_label_for(pred: PredictionResult) -> str:
             return f"Normal operation{m}"
         if pred.machine_condition == "abnormal":
             return "Possible abnormal machine sound"
+        if pred.machine_condition == "inactive":
+            return "Machine inactive"
+        if pred.machine_condition == "unknown":
+            return "Machine condition uncertain"
         return "Machine condition unavailable"
     if pred.category in ("background", "silence"):
         return "Monitoring — no target event"
@@ -142,7 +148,13 @@ class EventLifecycleManager:
         self._active_severity = None
         self._miss_count = 0
 
-    def step(self, pred: PredictionResult, azimuth: float | None = None) -> tuple[LifecycleOutput, str | None]:
+    def step(
+        self,
+        pred: PredictionResult,
+        azimuth: float | None = None,
+        uncertainty: float | None = None,
+        loc_confidence: float | None = None,
+    ) -> tuple[LifecycleOutput, str | None]:
         """Process one window prediction; returns (LifecycleOutput, optional_log_message)."""
         alertable, severity = _is_alertable(pred)
         log_msg: str | None = None
@@ -214,6 +226,8 @@ class EventLifecycleManager:
             hardware_connected=True,
             model_ready=pred.model_ready,
             azimuth=azimuth,
+            uncertainty=uncertainty,
+            loc_confidence=loc_confidence,
             secondary_events=pred.secondary_events,
             class_scores=pred.class_scores,
             reason=pred.reason,
