@@ -107,8 +107,10 @@ def _display_label_for(pred: PredictionResult) -> str:
             return "Possible abnormal machine sound"
         if pred.machine_condition == "inactive":
             return "Machine inactive"
+        if pred.machine_condition == "calibration_required":
+            return "Calibration required"
         if pred.machine_condition == "unknown":
-            return "Machine condition uncertain"
+            return "Unknown or unsupported sound"
         return "Machine condition unavailable"
     if pred.category in ("background", "silence"):
         return "Monitoring — no target event"

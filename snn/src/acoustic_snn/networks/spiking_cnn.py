@@ -193,3 +193,164 @@ class SpikingSpectroTemporalSNN(nn.Module):
         lif1_rate = torch.stack(s1_rec).mean(dim=0)
         return torch.stack(spk_out_rec), torch.stack(mem_out_rec), lif1_rate
 
+
+class SpikingMachineSNN(nn.Module):
+    """
+    Genuine snnTorch LIF Spectro-Temporal + Descriptor SNN for Mode 2 Machine Monitoring.
+
+    Combines a translation-equivariant 2D ConvNet over (Log-Mel, Delta Log-Mel) with a
+    1D temporal Conv branch over acoustic fault descriptors (flux, kurtosis, band ratios,
+    crest, flatness, centroid, bandwidth, rolloff), feeding a stacked 3-layer leaky
+    integrate-and-fire spiking head (`lif1 -> lif2 -> lif_out`) with:
+      - learnable per-neuron membrane decay (`learn_beta=True`)
+      - learnable adaptive firing thresholds (`learn_threshold=True`)
+      - configurable surrogate gradients (`atan` or `fast_sigmoid`)
+      - binary spike `{0, 1}` communication between all spiking layers.
+    """
+
+    def __init__(
+        self,
+        n_mels: int = 64,
+        n_desc: int = 10,
+        base_channels: int = 24,
+        lif_hidden: int = 64,
+        output_size: int = 2,
+        beta: float = 0.80,
+        threshold: float = 0.5,
+        dropout: float = 0.25,
+        surrogate_name: str = "atan",
+    ):
+        super().__init__()
+        self.n_mels = int(n_mels)
+        self.n_desc = int(n_desc)
+        self.base_channels = int(base_channels)
+        self.lif_hidden = int(lif_hidden)
+        self.output_size = int(output_size)
+        self.beta = float(beta)
+        self.threshold = float(threshold)
+        self.dropout = float(dropout)
+        self.surrogate_name = str(surrogate_name)
+
+        sg = surrogate.atan(alpha=2.0) if self.surrogate_name == "atan" else surrogate.fast_sigmoid()
+
+        c1 = self.base_channels
+        c2 = self.base_channels * 2
+        self.spec_stem = nn.Sequential(
+            nn.Conv2d(2, c1, kernel_size=3, stride=(2, 2), padding=1),
+            nn.BatchNorm2d(c1),
+            nn.GELU(),
+            nn.Conv2d(c1, c2, kernel_size=3, stride=(2, 2), padding=1),
+            nn.BatchNorm2d(c2),
+            nn.GELU(),
+            nn.AdaptiveAvgPool2d((4, 16)),  # (B, c2, 4, 16) fast & CPU-friendly
+        )
+
+        self.desc_dim = 16 if self.n_desc > 0 else 0
+        if self.n_desc > 0:
+            self.desc_stem = nn.Sequential(
+                nn.Conv1d(self.n_desc, self.desc_dim, kernel_size=3, stride=2, padding=1),
+                nn.BatchNorm1d(self.desc_dim),
+                nn.GELU(),
+                nn.AdaptiveAvgPool1d(16),
+            )
+        else:
+            self.desc_stem = None
+
+        fused_dim = c2 * 4 + self.desc_dim
+        mid_dim = max(32, self.lif_hidden // 2)
+        self.mid_dim = mid_dim
+
+        self.fc_in = nn.Linear(fused_dim, self.lif_hidden)
+        self.ln_in = nn.LayerNorm(self.lif_hidden)
+        self.lif1 = snn.Leaky(
+            beta=torch.full((self.lif_hidden,), self.beta),
+            threshold=torch.full((self.lif_hidden,), self.threshold),
+            learn_beta=True,
+            learn_threshold=True,
+            spike_grad=sg,
+        )
+
+        self.fc_mid = nn.Linear(self.lif_hidden, mid_dim)
+        self.lif2 = snn.Leaky(
+            beta=torch.full((mid_dim,), min(0.92, self.beta + 0.05)),
+            threshold=torch.full((mid_dim,), self.threshold),
+            learn_beta=True,
+            learn_threshold=True,
+            spike_grad=sg,
+        )
+
+        self.fc_out = nn.Linear(mid_dim, self.output_size)
+        self.lif_out = snn.Leaky(
+            beta=min(0.95, self.beta + 0.08),
+            threshold=self.threshold,
+            learn_beta=True,
+            spike_grad=sg,
+        )
+
+    def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        spk_out, mem_out, _ = self.forward_with_latent(x)
+        return spk_out, mem_out
+
+    def forward_with_latent(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        spk_out, mem_out, latent, _ = self.forward_with_diagnostics(x)
+        return spk_out, mem_out, latent
+
+    def forward_with_diagnostics(
+        self, x: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]:
+        """
+        Args:
+            x: `(batch, 2*n_mels + n_desc, time_frames)`
+        Returns:
+            spk_out: `(T_steps, B, output_size)` binary LIF output spikes
+            mem_out: `(T_steps, B, output_size)` output membrane potentials
+            latent: `(B, lif_hidden)` mean `lif1` firing-rate embedding
+            diag: dict with `lif1_rates` `(B, lif_hidden)` and `lif2_rates` `(B, mid_dim)`
+        """
+        b, _, t_len = x.shape
+        x_mel = x[:, : 2 * self.n_mels, :].view(b, 2, self.n_mels, t_len)
+        spec_feat = self.spec_stem(x_mel)  # (B, c2, 4, T_steps)
+        steps = spec_feat.shape[3]
+        seq = spec_feat.reshape(b, -1, steps)
+
+        if self.desc_stem is not None and self.n_desc > 0:
+            x_desc = x[:, 2 * self.n_mels : 2 * self.n_mels + self.n_desc, :]
+            d_feat = self.desc_stem(x_desc)
+            if d_feat.shape[2] != steps:
+                d_feat = F.adaptive_avg_pool1d(d_feat, steps)
+            seq = torch.cat([seq, d_feat], dim=1)
+
+        # Vectorize input projection outside the temporal LIF loop for CPU speed
+        seq_t = seq.transpose(1, 2)  # (B, steps, fused_dim)
+        if self.dropout > 0.0 and self.training:
+            seq_t = F.dropout(seq_t, p=self.dropout, training=True)
+        cur1_all = self.ln_in(self.fc_in(seq_t))  # (B, steps, lif_hidden)
+
+        m1 = self.lif1.init_leaky()
+        m2 = self.lif2.init_leaky()
+        m_out = self.lif_out.init_leaky()
+        s1_rec, s2_rec, so_rec, mo_rec = [], [], [], []
+
+        for t in range(steps):
+            s1, m1 = self.lif1(cur1_all[:, t, :], m1)
+            s1_rec.append(s1)
+            if self.dropout > 0.0 and self.training:
+                s1 = F.dropout(s1, p=self.dropout, training=True)
+            s2, m2 = self.lif2(self.fc_mid(s1), m2)
+            s2_rec.append(s2)
+            if self.dropout > 0.0 and self.training:
+                s2 = F.dropout(s2, p=self.dropout, training=True)
+            so, m_out = self.lif_out(self.fc_out(s2), m_out)
+            so_rec.append(so)
+            mo_rec.append(m_out)
+
+        lif1_rates = torch.stack(s1_rec).mean(dim=0)
+        lif2_rates = torch.stack(s2_rec).mean(dim=0)
+        return (
+            torch.stack(so_rec),
+            torch.stack(mo_rec),
+            lif1_rates,
+            {"lif1_rates": lif1_rates, "lif2_rates": lif2_rates},
+        )
+
+

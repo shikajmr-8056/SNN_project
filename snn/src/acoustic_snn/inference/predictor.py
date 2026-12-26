@@ -9,6 +9,7 @@ import torch
 from acoustic_snn.inference.machinery_baseline import (
     MachineryBaselineProfile,
     extract_machinery_features_and_prob,
+    extract_mode2_v3_features_and_prob,
 )
 from acoustic_snn.networks.hybrid_classifier import (
     HybridSnnYamnetClassifier,
@@ -17,7 +18,11 @@ from acoustic_snn.networks.hybrid_classifier import (
 )
 from acoustic_snn.networks.lif_model import LIFClassifier, get_spike_rate
 from acoustic_snn.networks.machinery_ae import MachineryAnomalyAutoencoder
-from acoustic_snn.networks.spiking_cnn import SpikingConvClassifier, SpikingSpectroTemporalSNN
+from acoustic_snn.networks.spiking_cnn import (
+    SpikingConvClassifier,
+    SpikingMachineSNN,
+    SpikingSpectroTemporalSNN,
+)
 from acoustic_snn.networks.yamnet_torch import DEFAULT_YAMNET_H5, YAMNetTorch, extract_yamnet_group_features
 from acoustic_snn.preprocessing.pipeline_transform import (
     NormalizationStats,
@@ -39,9 +44,13 @@ from acoustic_snn.utils.config import (
     HOP_LENGTH,
     LIVE_STEPS_PER_FRAME,
     MACHINERY_BASELINE_DIR,
+    MACHINERY_BASELINE_V2_DIR,
+    MACHINERY_BASELINE_V3_DIR,
     MACHINERY_LOGMEL_MODELS_DIR,
     MACHINERY_MODELS_DIR,
     MACHINERY_SNN_MODELS_DIR,
+    MACHINERY_SNN_V2_DIR,
+    MACHINERY_SNN_V3_DIR,
     N_FFT,
     N_MFCC,
     PRIORITY_CLASS_NAMES,
@@ -105,16 +114,25 @@ class EventPredictor:
                 else self.machinery_models_dir.parent / "machinery_baseline"
             )
         else:
-            if MACHINERY_SNN_MODELS_DIR.is_dir():
+            if (MACHINERY_SNN_V3_DIR / "fan" / "weights.pt").is_file() or (MACHINERY_SNN_V3_DIR / "pump" / "weights.pt").is_file():
+                self.machinery_models_dir = MACHINERY_SNN_V3_DIR
+                default_base_dir = MACHINERY_BASELINE_V3_DIR
+            elif (MACHINERY_SNN_V2_DIR / "fan" / "weights.pt").is_file() or (MACHINERY_SNN_V2_DIR / "pump" / "weights.pt").is_file():
+                self.machinery_models_dir = MACHINERY_SNN_V2_DIR
+                default_base_dir = MACHINERY_BASELINE_V2_DIR
+            elif MACHINERY_SNN_MODELS_DIR.is_dir():
                 self.machinery_models_dir = MACHINERY_SNN_MODELS_DIR
+                default_base_dir = MACHINERY_BASELINE_DIR
             elif MACHINERY_LOGMEL_MODELS_DIR.is_dir():
                 self.machinery_models_dir = MACHINERY_LOGMEL_MODELS_DIR
+                default_base_dir = MACHINERY_BASELINE_DIR
             else:
                 self.machinery_models_dir = MACHINERY_MODELS_DIR
+                default_base_dir = MACHINERY_BASELINE_DIR
             self.machinery_baseline_dir = (
                 pathlib.Path(machinery_baseline_dir)
                 if machinery_baseline_dir is not None
-                else MACHINERY_BASELINE_DIR
+                else default_base_dir
             )
 
         self.silence_db_threshold = silence_db_threshold
@@ -345,7 +363,23 @@ class EventPredictor:
                 mc = meta["model_config"]
                 stats = NormalizationStats.from_dict(meta["normalization"])
                 arch = str(mc.get("architecture", "MachineryAnomalyAutoencoder"))
-                if arch == "SpikingSpectroTemporalSNN":
+                if arch == "SpikingMachineSNN":
+                    net = SpikingMachineSNN(
+                        n_mels=int(mc.get("n_mels", 64)),
+                        n_desc=int(mc.get("n_desc", 10)),
+                        base_channels=int(mc.get("base_channels", 16)),
+                        lif_hidden=int(mc.get("lif_hidden", 64)),
+                        output_size=int(mc.get("output_size", 2)),
+                        beta=float(mc.get("beta", 0.80)),
+                        threshold=float(mc.get("threshold", 0.50)),
+                        dropout=float(mc.get("dropout", 0.25)),
+                        surrogate_name=str(mc.get("surrogate_name", "atan")),
+                    )
+                    net.load_state_dict(torch.load(weights_path, map_location="cpu", weights_only=True))
+                    net.eval()
+                    self.machinery_models[mtype] = (net, meta, stats)
+                    self.machinery_statuses[mtype] = str(meta.get("profile_status", "validated"))
+                elif arch == "SpikingSpectroTemporalSNN":
                     net = SpikingSpectroTemporalSNN(
                         n_mels=int(mc.get("n_mels", 64)),
                         base_channels=int(mc.get("base_channels", 32)),
@@ -379,9 +413,11 @@ class EventPredictor:
                     self.machinery_statuses[mtype] = str(meta.get("profile_status", "legacy_ae"))
 
                 base_file = self.machinery_baseline_dir / mtype / "baseline.json"
-                if base_file.is_file() and isinstance(self.machinery_models.get(mtype, (None,))[0], SpikingConvClassifier):
+                loaded_obj = self.machinery_models.get(mtype, (None,))[0]
+                if base_file.is_file() and isinstance(loaded_obj, (SpikingConvClassifier, SpikingMachineSNN)):
                     prof = MachineryBaselineProfile.from_dict(json.loads(base_file.read_text(encoding="utf-8")))
-                    if prof.mu_snn.shape[0] == int(mc["hidden_channels"]):
+                    expected_dim = int(mc["lif_hidden"]) if isinstance(loaded_obj, SpikingMachineSNN) else int(mc["hidden_channels"])
+                    if prof.mu_snn.shape[0] == expected_dim:
                         self.machinery_baselines[mtype] = prof
                         self.machinery_statuses[mtype] = f"{self.machinery_statuses[mtype]}+baseline"
             except Exception as exc:
@@ -424,6 +460,57 @@ class EventPredictor:
         threshold = float(m_meta["threshold"])
         profile_status = str(m_meta.get("profile_status", "validated"))
         clip_duration_sec = TARGET_SAMPLES / SAMPLE_RATE
+
+        if isinstance(model_obj, SpikingMachineSNN):
+            lat_np, summ_vec, abn_prob, raw_rms = extract_mode2_v3_features_and_prob(
+                model_obj,
+                m_stats,
+                clip,
+                rate_scale=rate_scale,
+                highpass_hz=float(m_pre.get("highpass_hz", 30.0)),
+                target_rms_db=m_pre.get("target_rms_db", -24.0),
+                include_descriptors=bool(m_pre.get("include_descriptors", True)),
+                per_clip_cmn=bool(m_pre.get("per_clip_cmn", False)),
+                n_mels=int(m_pre.get("n_mels", 64)),
+                hop_length=int(m_pre.get("hop_length", 512)),
+                target_frames=int(m_pre.get("target_frames", 62)),
+            )
+            spk_hz = float(np.mean(lat_np) * (int(m_pre.get("target_frames", 62)) / 2.0 / clip_duration_sec))
+            if machine_type in self.machinery_baselines:
+                baseline = self.machinery_baselines[machine_type]
+                b_res = baseline.score_window(lat_np, summ_vec, abn_prob, raw_rms)
+                norm_prob = round(max(0.0, 1.0 - b_res.anomaly_score), 4)
+                return PredictionResult(
+                    model_ready=True,
+                    category="machinery",
+                    score=max(norm_prob, b_res.anomaly_score) if b_res.condition in ("normal", "abnormal") else None,
+                    scores_calibrated=False,
+                    rms_db=raw_rms,
+                    spike_rate_hz=spk_hz,
+                    machine_type=machine_type,
+                    machine_condition=b_res.condition,
+                    anomaly_score=b_res.anomaly_score,
+                    anomaly_threshold=b_res.threshold,
+                    reason=f"Machine {machine_type} SpikingMachineSNN+baseline ({baseline.machine_label}): {b_res.reason}",
+                    class_scores={"normal": norm_prob, "abnormal": b_res.anomaly_score},
+                )
+            # Without a fitted normal baseline, flag calibration_required if requested or run SNN-only score
+            cond = "abnormal" if abn_prob >= threshold else "normal"
+            norm_prob = round(max(0.0, 1.0 - abn_prob), 4)
+            return PredictionResult(
+                model_ready=True,
+                category="machinery",
+                score=max(norm_prob, abn_prob),
+                scores_calibrated=False,
+                rms_db=raw_rms,
+                spike_rate_hz=spk_hz,
+                machine_type=machine_type,
+                machine_condition=cond,
+                anomaly_score=round(abn_prob, 4),
+                anomaly_threshold=threshold,
+                reason=f"Machine {machine_type} SpikingMachineSNN ({profile_status}) condition={cond} (no baseline calibrated)",
+                class_scores={"normal": norm_prob, "abnormal": round(abn_prob, 4)},
+            )
 
         if isinstance(model_obj, SpikingConvClassifier) and machine_type in self.machinery_baselines:
             baseline = self.machinery_baselines[machine_type]

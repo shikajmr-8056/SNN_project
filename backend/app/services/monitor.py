@@ -11,11 +11,11 @@ import numpy as np
 from scipy.signal import butter, resample_poly, sosfilt, sosfilt_zi
 import torch
 
-from acoustic_snn.inference.machinery_baseline import fit_normal_baseline
+from acoustic_snn.inference.machinery_baseline import fit_mode2_v3_baseline, fit_normal_baseline
 from acoustic_snn.inference.predictor import EventPredictor, PredictionResult
 from acoustic_snn.localization.array_360 import ArrayLocalizer360
 from acoustic_snn.networks.hybrid_classifier import HybridSnnYamnetClassifier
-from acoustic_snn.networks.spiking_cnn import SpikingConvClassifier
+from acoustic_snn.networks.spiking_cnn import SpikingConvClassifier, SpikingMachineSNN
 from acoustic_snn.preprocessing.pipeline_transform import compute_rms_dbfs, prepare_audio_window
 from acoustic_snn.utils.config import TARGET_SAMPLES
 from backend.app.alerts.lifecycle import EventLifecycleManager
@@ -60,6 +60,8 @@ class AcousticMonitorService:
         self._localizer = ArrayLocalizer360()
         self._ema_scores: dict[str, float] = {}
         self._ema_alpha: float = 0.55
+        self._m2_ema_score: float | None = None
+        self._m2_ema_alpha: float = 0.45
         self._circ_sin: float | None = None
         self._circ_cos: float | None = None
         self._telem_sos_sr: int | None = None
@@ -101,6 +103,7 @@ class AcousticMonitorService:
 
     def _reset_filters_and_smoothers(self) -> None:
         self._ema_scores.clear()
+        self._m2_ema_score = None
         self._circ_sin = None
         self._circ_cos = None
         self._dc_hp_zi = None
@@ -222,6 +225,7 @@ class AcousticMonitorService:
     def set_machine_type(self, machine_type: str) -> None:
         self.config.machine_type = machine_type
         self._ema_scores.clear()
+        self._m2_ema_score = None
         self.lifecycle.reset()
 
     def set_monitoring_mode(self, mode: str, machine_type: str | None = None) -> None:
@@ -230,6 +234,7 @@ class AcousticMonitorService:
         if machine_type is not None:
             self.config.machine_type = machine_type
         self._ema_scores.clear()
+        self._m2_ema_score = None
         self.lifecycle.reset()
         self._schedule_broadcast(self.build_status_message())
 
@@ -291,10 +296,38 @@ class AcousticMonitorService:
         return mc
 
     def _stabilize_event_prediction(self, pred: PredictionResult) -> PredictionResult:
-        """Apply temporal EMA smoothing across Mode 1 class scores to prevent rapid label flicker."""
+        """Apply temporal EMA smoothing to Mode 1 class scores or Mode 2 anomaly score."""
+        if self.config.monitoring_mode == "machine":
+            if (
+                not pred.model_ready
+                or pred.category != "machinery"
+                or pred.machine_condition in ("inactive", "unknown", "calibration_required", "unavailable", None)
+                or pred.anomaly_score is None
+            ):
+                self._m2_ema_score = None
+                return pred
+            a = self._m2_ema_alpha
+            raw_sc = float(pred.anomaly_score)
+            sm = raw_sc if self._m2_ema_score is None else (a * raw_sc + (1.0 - a) * self._m2_ema_score)
+            self._m2_ema_score = sm
+            thr = float(pred.anomaly_threshold if pred.anomaly_threshold is not None else 0.50)
+            # Small hysteresis band prevents rapid flicker right around threshold
+            if self.lifecycle._active_alert_id is not None and self.lifecycle._active_cat == "machinery:abnormal":
+                cond = "abnormal" if sm >= (thr - 0.04) else "normal"
+            else:
+                cond = "abnormal" if sm >= thr else "normal"
+            norm_p = round(max(0.0, 1.0 - sm), 4)
+            abn_p = round(min(1.0, max(0.0, sm)), 4)
+            return replace(
+                pred,
+                machine_condition=cond,
+                anomaly_score=abn_p,
+                score=max(norm_p, abn_p),
+                class_scores={"normal": norm_p, "abnormal": abn_p},
+                reason=f"Smoothed {pred.machine_type} score={abn_p:.3f} (thr={thr:.3f}) -> {cond}",
+            )
         if (
-            self.config.monitoring_mode == "machine"
-            or not pred.model_ready
+            not pred.model_ready
             or pred.category in (None, "silence", "unavailable")
             or not pred.class_scores
         ):
@@ -419,15 +452,15 @@ class AcousticMonitorService:
             "snr_db": None,
         }
 
-    def calibrate_machinery_baseline(self, machine_type: str, seconds: float = 8.0, label: str = "") -> dict:
-        """Record normal machine audio from the active source and fit/persist a baseline profile."""
+    def calibrate_machinery_baseline(self, machine_type: str, seconds: float = 30.0, label: str = "") -> dict:
+        """Record normal machine audio (recommended 30-60s) from the active source and fit/persist a baseline profile."""
         if not self._connected:
             raise RuntimeError("Audio source is disconnected; connect microphone or Pico before calibration.")
         if machine_type not in self.predictor.machinery_models:
             raise ValueError(f"Unsupported machine profile '{machine_type}'.")
         model_obj, m_meta, m_stats = self.predictor.machinery_models[machine_type]
-        if not isinstance(model_obj, SpikingConvClassifier):
-            raise ValueError(f"Baseline calibration requires a SpikingConvClassifier model for '{machine_type}'.")
+        if not isinstance(model_obj, (SpikingConvClassifier, SpikingMachineSNN)):
+            raise ValueError(f"Baseline calibration requires an SNN model for '{machine_type}'.")
 
         clips: list[np.ndarray] = []
         deadline = time.monotonic() + max(2.0, float(seconds))
@@ -445,17 +478,35 @@ class AcousticMonitorService:
         if len(clips) < 2:
             raise RuntimeError("Insufficient active machine audio captured (signal too quiet or stream too short).")
 
-        rate_scale = float((m_meta.get("decision_thresholds") or {}).get("rate_logit_scale", 4.0))
-        profile = fit_normal_baseline(
-            machine_type=machine_type,
-            net=model_obj,
-            stats=m_stats,
-            normal_clips=clips,
-            rate_scale=rate_scale,
-            k_sigma=2.3,
-            supervised_blend=0.20,
-            machine_label=label or f"{machine_type} (live calibrated)",
-        )
+        dt = m_meta.get("decision_thresholds") or {}
+        pre = m_meta.get("preprocessing") or {}
+        rate_scale = float(dt.get("rate_logit_scale", 5.0 if isinstance(model_obj, SpikingMachineSNN) else 4.0))
+        if isinstance(model_obj, SpikingMachineSNN):
+            profile = fit_mode2_v3_baseline(
+                machine_type=machine_type,
+                net=model_obj,
+                stats=m_stats,
+                normal_clips=clips,
+                rate_scale=rate_scale,
+                highpass_hz=float(pre.get("highpass_hz", 30.0)),
+                target_rms_db=pre.get("target_rms_db", -24.0),
+                include_descriptors=bool(pre.get("include_descriptors", True)),
+                per_clip_cmn=bool(pre.get("per_clip_cmn", False)),
+                supervised_blend=0.50,
+                decision_threshold=float(m_meta.get("hybrid_threshold", 0.50)),
+                machine_label=label or f"{machine_type} (live calibrated)",
+            )
+        else:
+            profile = fit_normal_baseline(
+                machine_type=machine_type,
+                net=model_obj,
+                stats=m_stats,
+                normal_clips=clips,
+                rate_scale=rate_scale,
+                k_sigma=2.3,
+                supervised_blend=0.20,
+                machine_label=label or f"{machine_type} (live calibrated)",
+            )
         saved_path = profile.save(self.predictor.machinery_baseline_dir)
         self.predictor._load_machinery_models()
         self.set_monitoring_mode("machine", machine_type)

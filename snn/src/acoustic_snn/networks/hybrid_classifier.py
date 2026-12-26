@@ -79,6 +79,25 @@ class HybridForwardResult:
     alpha_snn: torch.Tensor          # (B,) effective SNN blend weight in [0.25, 0.80]
     snn_spk_out: torch.Tensor | None = None
     snn_mem_out: torch.Tensor | None = None
+    presence_logits: torch.Tensor | None = None  # (B, 2) independent [alarm_present, siren_present]
+    presence_probs: torch.Tensor | None = None   # (B, 2) calibrated sigmoid probabilities
+
+
+def focal_cross_entropy(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    class_weights: torch.Tensor | None = None,
+    gamma: float = 1.5,
+    label_smoothing: float = 0.02,
+) -> torch.Tensor:
+    """Class-weighted Focal Cross-Entropy to boost hard emergency recall without extreme overfitting."""
+    ce_raw = F.cross_entropy(logits, targets, reduction="none", label_smoothing=label_smoothing)
+    with torch.no_grad():
+        probs = F.softmax(logits, dim=1)
+        pt = probs.gather(1, targets.unsqueeze(1)).squeeze(1).clamp(min=1e-4, max=1.0)
+        focal_mod = (1.0 - pt) ** float(gamma)
+    w = class_weights[targets] if class_weights is not None else 1.0
+    return torch.mean(w * focal_mod * ce_raw)
 
 
 class YamnetProbeClassifier(nn.Module):
@@ -123,6 +142,7 @@ class SpikingSemanticFusion(nn.Module):
         dropout: float = 0.30,
         min_snn_weight: float = 0.25,
         max_snn_weight: float = 0.80,
+        enable_presence_head: bool = False,
     ):
         super().__init__()
         self.lif_hidden_dim = int(lif_hidden_dim)
@@ -131,6 +151,7 @@ class SpikingSemanticFusion(nn.Module):
         self.output_size = int(output_size)
         self.min_snn_weight = float(min_snn_weight)
         self.max_snn_weight = float(max_snn_weight)
+        self.enable_presence_head = bool(enable_presence_head)
 
         self.snn_feat_net = nn.Sequential(
             nn.LayerNorm(self.lif_hidden_dim),
@@ -165,6 +186,16 @@ class SpikingSemanticFusion(nn.Module):
         # Temperature buffers fitted strictly on the validation set
         self.register_buffer("temperature", torch.tensor(1.0, dtype=torch.float32))
         self.register_buffer("snn_rate_scale", torch.tensor(4.5, dtype=torch.float32))
+        if self.enable_presence_head:
+            self.presence_head = nn.Sequential(
+                nn.Linear(48 + 96 + self.output_size + self.group_dim, 48),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(48, 2),  # [alarm_present, siren_present]
+            )
+            self.register_buffer("presence_temperature", torch.tensor([1.0, 1.0], dtype=torch.float32))
+        else:
+            self.presence_head = None
 
     def forward(
         self,
@@ -191,12 +222,20 @@ class SpikingSemanticFusion(nn.Module):
             + 0.30 * joint_logits
         )
         cal_probs = F.softmax(fused_logits / self.temperature.clamp(min=0.25, max=10.0), dim=1)
+        pres_logits = None
+        pres_probs = None
+        if self.presence_head is not None:
+            p_in = torch.cat([s_feat, y_feat, snn_branch_logits, yamnet_group], dim=1)
+            pres_logits = self.presence_head(p_in)
+            pres_probs = torch.sigmoid(pres_logits / self.presence_temperature.clamp(min=0.25, max=10.0))
         return HybridForwardResult(
             fused_logits=fused_logits,
             calibrated_probs=cal_probs,
             snn_logits=snn_branch_logits,
             ym_logits=ym_branch_logits,
             alpha_snn=alpha_snn,
+            presence_logits=pres_logits,
+            presence_probs=pres_probs,
         )
 
 

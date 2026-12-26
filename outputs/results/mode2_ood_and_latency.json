@@ -1,0 +1,50 @@
+{
+  "generated_at": "2026-12-23T10:01:29Z",
+  "machinery_models_dir": "models/checkpoints/machinery_snn_v3",
+  "machinery_baseline_dir": "models/checkpoints/machinery_baseline_v3",
+  "machines": {
+    "fan": {
+      "silence_check": {
+        "category": "silence",
+        "machine_condition": null,
+        "rms_db": -72.01
+      },
+      "ood_non_machinery_esc50": {
+        "n_clips": 80,
+        "condition_counts": {
+          "silence": 2,
+          "abnormal": 74,
+          "normal": 4
+        },
+        "rejected_as_unknown_pct": 0.0,
+        "not_classified_as_normal_pct": 95.0
+      },
+      "end_to_end_latency_ms": {
+        "mean": 14.21,
+        "p95": 22.72,
+        "max": 23.88
+      }
+    },
+    "pump": {
+      "silence_check": {
+        "category": "silence",
+        "machine_condition": null,
+        "rms_db": -72.01
+      },
+      "ood_non_machinery_esc50": {
+        "n_clips": 80,
+        "condition_counts": {
+          "silence": 2,
+          "abnormal": 78
+        },
+        "rejected_as_unknown_pct": 0.0,
+        "not_classified_as_normal_pct": 100.0
+      },
+      "end_to_end_latency_ms": {
+        "mean": 12.73,
+        "p95": 14.98,
+        "max": 15.49
+      }
+    }
+  }
+}
